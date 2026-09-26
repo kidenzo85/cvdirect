@@ -1,0 +1,15 @@
+name: Lint
+on:
+  pull_request:
+    branches: [main]
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install
+      - run: bun run lint
+        env:
+          DATABASE_URL: "file:./db/lint.db"
+          ZERNIO_WEBHOOK_SECRET: "ci-placeholder"
