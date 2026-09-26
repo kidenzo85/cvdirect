@@ -1262,3 +1262,40 @@ Stage Summary:
 - Parcours WhatsApp testable à 100% : simulateur intégré (même moteur) + sandbox réel Zernio (activation téléphone → webhook public → discussion réelle).
 - GitHub : https://github.com/kidenzo85/cvdirect (privé), CI Lint verte, .env jamais commité, protection branche bloquée par plan Free (compensée par CI sur PR+push ; activer via Pro ou repo public).
 - Actions utilisateur restantes : révoquer le token GitHub partagé en chat ; activer son numéro dans le panneau sandbox ; enregistrer le webhook depuis l'onglet Preview « Open in New Tab ».
+
+---
+Task ID: 19
+Agent: Orchestrateur (restauration + guide test sandbox)
+Task: Restaurer les credentials Zernio perdus (.env vidé entre sessions) + vérification live du parcours de test + guide utilisateur ultra-basique (env vars Vercel/Zernio, étapes sandbox)
+
+Work Log:
+- Capt Zernio récupérée depuis le lien WeTransfer (agent-browser : consentement, téléchargement
+  ~/Downloads/zernio.png → tmp/zernio.png) et analysée par VLM : dashboard
+  zernio.com/dashboard/whatsapp-overview, utilisateur fabrice william, sandbox « Shared test
+  number » +1 202 908 7457 ● Live, action « Test from Phone numbers », menus API Keys /
+  Webhooks / Numbers / Templates / Flows / Logs.
+- CONSTAT CRITIQUE : .env ne contenait plus que DATABASE_URL (perte inter-sessions) → restauration
+  complète : ZERNIO_API_KEY (clé réelle 67 car. fournie par le client), ZERNIO_API_BASE,
+  ZERNIO_ACCOUNT_ID (vide = auto-découverte), ZERNIO_WEBHOOK_SECRET (openssl rand -hex 32, 64 hex
+  NEUFS), W_BUSINESS_NUMBER=+12029087457, MYCOOLPAY_* (vide = simulation). Vérif lengths : 67/64.
+- git : mode fichiers 644→755 (bruit plateforme) → git config core.fileMode false (statut propre,
+  zéro diff de contenu) ; tmp/ ajouté à .gitignore.
+- Vérifications LIVE après restauration : GET /api/whatsapp/zernio/status → {ok:true,
+  sendConfigured:true, webhookSecretConfigured:true, accountId 6a180a034c7f364ffded3c9c,
+  accountSource sandbox, sandboxNumber +12029087457, canTest:true} ; GET zernio/sandbox →
+  sessions [] + sandboxNumber (appel API Zernio réel OK) ; bun run lint → 0 erreur.
+- Agent Browser E2E : GET / 200, onglet « Bot WhatsApp » → panneau « 🧪 Tests réels WhatsApp —
+  Sandbox Zernio » déplié → 4 puces teal (API connectée / Secret webhook / Compte 6a180a…3c9c /
+  Sandbox +1 202 908 7457), boutons « Activer mon numéro » + « Enregistrer le webhook » présents,
+  console 0 erreur, capture audit-screenshots/19-zernio-panel-live.png (VLM : badges verts,
+  aucun chevauchement).
+- Commit + push GitHub (kidenzo85/cvdirect) : .gitignore (tmp/), capture 19, worklog Task 19.
+
+Stage Summary:
+- Parcours de test sandbox 100 % opérationnel DEPUIS CETTE SESSION : .env restauré (clé API réelle
+  + secret webhook neuf), connexion Zernio live vérifiée (compte 6a180a03…, sandbox +12029087457),
+  panneau frontend OK (4 puces connectées), lint 0 erreur, repo GitHub à jour.
+- Le guide ultra-basique (env vars Vercel ↔ où les trouver sur Zernio, étapes sandbox 1-2-3,
+  webhook, parcours complet CV→photo→paiement→PDF) est livré dans la réponse finale à l'utilisateur.
+- Rappel maintenu : révoquer le token GitHub partagé en chat ; .env JAMAIS commité (placeholders
+  uniquement dans .env.example).

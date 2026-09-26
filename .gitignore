@@ -35,3 +35,4 @@ skills/
 # Système
 .DS_Store
 Thumbs.db
+tmp/
