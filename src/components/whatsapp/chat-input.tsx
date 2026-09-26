@@ -109,9 +109,10 @@ export function ChatInput({ disabled, onSendText, onSendImage, onSendDocument }:
         className="size-11 shrink-0 cursor-pointer rounded-full text-muted-foreground hover:bg-emerald-600/10 hover:text-emerald-700 dark:hover:text-emerald-300"
         disabled={disabled}
         onClick={() =>
-          openFilePicker(imageInputRef, (file, base64, dataUrl) => {
-            const comma = dataUrl.indexOf(",");
-            const mime = dataUrl.slice(5, comma) || file.type || "image/png";
+          openFilePicker(imageInputRef, (file, base64) => {
+            // file.type = MIME autoritaire du navigateur (ex. « image/png ») ;
+            // ne jamais extraire le MIME du data URL (contient « ;base64 »).
+            const mime = (file.type || "image/png").toLowerCase();
             onSendImage(base64, mime);
           })
         }

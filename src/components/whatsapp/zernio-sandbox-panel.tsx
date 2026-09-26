@@ -741,7 +741,11 @@ export function ZernioSandboxPanel() {
                             placeholder="+237 6XX XX XX XX"
                             className="h-11"
                             value={phone}
-                            onChange={(event) => setPhone(event.target.value)}
+                            onChange={(event) => {
+                              setPhone(event.target.value);
+                              // Efface l'erreur de validation dès que l'utilisateur corrige le numéro.
+                              if (phoneError) setPhoneError(null);
+                            }}
                             aria-invalid={phoneError ? true : undefined}
                             aria-describedby={phoneError ? "zernio-sandbox-phone-error" : undefined}
                             disabled={activating}

@@ -1104,3 +1104,147 @@ Stage Summary:
 - Protection main : NON active — 403 plan Free (repo privé). Pour l'activer : soit passer le repo en public (protection alors disponible en plan Free et je peux l'activer par API immédiatement), soit passer en GitHub Pro puis Settings → Branches → Add rule (Require pull request before merging + 0 approbation, Block force pushes, Restrict deletions, Include administrators) — ou ruleset équivalent via l'onglet Rules.
 - .env (clé Zernio réelle + secret webhook) JAMAIS commité — preuve : `git ls-files | grep -x ".env"` → vide ; .env.example commité avec placeholders uniquement ; token GitHub présent uniquement dans .git/config (local).
 - ⚠️ Le token classic a été partagé en chat : à RÉVOQUER/ROTATER par l'utilisateur après cette session (GitHub → Settings → Developer settings → Personal access tokens).
+
+---
+Task ID: 17 (Agent E — QA E2E)
+Agent: E (équipe d'élite QA — Agent Browser)
+Task: Vérification E2E Agent Browser — parcours WhatsApp complet + panneau sandbox Zernio (lecture seule, aucune modification de code).
+
+Work Log:
+- Lu le worklog complet (Phases 1-2, Tasks 1-20 + 15-e + 15-b/c). agent-browser 0.38.1, dev server
+  http://localhost:3000 (200). Numéro de test frais dédié : +237 699 004 217 (237699004217).
+- A. App shell : titre « CVDirect — Générateur de CV & Lettres de motivation via WhatsApp »,
+  4 onglets (CV / Lettre de motivation / Partage WhatsApp / Bot WhatsApp), capture desktop
+  1280 (footer pleine largeur en bas, y=5203/page 5296, aucun chevauchement — vérifié
+  elementFromPoint) ; mobile 390 px : scrollWidth=clientWidth=390, zéro débordement
+  horizontal, 4 onglets cliquables (36 px), footer correct ; onglet WhatsApp à 390 px
+  également propre (fenêtre chat 356 px).
+- B. Simulateur : PhoneGate (+237, 8-12 chiffres) → « Bonjour » auto → liste native 4 options
+  (CV 12 modèles 2000 XAF / Lettre 12 modèles 1500 XAF / Demande 10 modèles 1000 XAF /
+  Affiliation). « menu » tapé au clavier (Entrée) → retour accueil. Parcours CV : galerie =
+  2 listes « Modèles de CV (1/2)/(2/2) » = 12 templates avec nom + description + pastilles
+  (Sobre, Moderne, Créatif, Élégant, Technique, Minimaliste / Exécutif, Commercial,
+  Dynamique, Compact, Premium, Académique) → « Minimaliste » → question de mode
+  (✍️ Remplir ici / 📷 J'ai déjà mon CV) → « Remplir ici » → question identité (5 champs +
+  exemple) → envoi « Awa Ndiaye » → la machine à états avance (question profil suivante).
+  « menu » à nouveau → retour menu principal (état récupérable). Indicateur « saisie… »
+  vérifié par polling aria-label pendant un envoi réel (bulle 3 points, role=status).
+- B.8 BUG CRITIQUE découvert (fonctionnalité photo côté UI) : cliquer 📷 → joindre un PNG
+  (audit-screenshots/*.png) → POST /api/whatsapp/simulate → 400 systématique. Cause exacte :
+  chat-input.tsx (bouton image, ~l.112-116) calcule le mime via
+  `dataUrl.slice(5, dataUrl.indexOf(","))` → « image/png;base64 » (la 1re virgule d'une data
+  URL est APRÈS « ;base64 ») → rejeté par wInMessageSchema (enum png/jpeg/jpg/webp) → toast
+  « CVDirect n'a pas pu répondre ». Repro 5/5 (payload capturé : imageMime:"image/png;base64",
+  16 car.). Côté serveur OK : même image en mime correct via API (étape mode_photo) → VLM
+  RÉEL lit l'image (« J'ai lu votre CV 📄 … 👤 Test Auditui … On continue ? ») → le bug est
+  purement client. Correctif proposé : `file.type` ou découpe sur « ; ». Le bouton 📎 (PDF)
+  n'est pas touché (pas de parsing mime, utilise file.name).
+- B.9 + D. Affiliation : option « 👥 Affiliation » → code CV-BONJOU3D9B + lien
+  wa.me/12029087457 + conditions (15 %, 60 j, seuil 2000 XAF) → « 🔗 Voir mes gains » →
+  message lien magique → bascule AUTO vers l'onglet Affiliation (fix D1 confirmé : seul un
+  NOUVEAU token bascule) → dashboard complet : profil, code copiable, lien de partage, QR
+  198×200 (data:png serveur /api/qr), 4 cartes stats (0 XAF / 0 XAF / 0 filleuls / seuil
+  2 000 XAF), barre de progression 0 %, états vides commissions/retraits, boutons
+  Copier/Rafraîchir.
+- C. Panneau « 🧪 Tests réels WhatsApp — Sandbox Zernio » : dépliage OK ; statut CHARGÉ EN
+  RÉEL depuis /api/whatsapp/zernio/status (200 : sendConfigured, webhookSecretConfigured,
+  accountId 6a180a034c7f364ffded3c9c, sandboxNumber +12029087457, canTest) → 4 puces
+  rendues connectées/configurées : « API connectée » et « Secret webhook » (émeraude),
+  « Compte 6a180a…3c9c · sandbox Zernio » et « Sandbox +1 202 908 7457 » (teal). Téléphone
+  INVALIDE « 12 » + « Activer mon numéro » → erreur inline « Le numéro doit contenir entre 8
+  et 20 caractères. » (role=alert) et AUCUN appel réseau à zernio/sandbox (vérifié network
+  log). Téléphone au format valide +237612345678 saisi SANS activer ; « Enregistrer le
+  webhook » présent mais NON cliqué (règle : origine localhost injoignable par Zernio) ;
+  puce « Non enregistré » cohérente avec webhooks:[].
+- E. dev.log : AUCUN 500 sur /api/whatsapp/* ; uniquement les 400 Zernio sortants attendus
+  (« HTTP 400 sur /inbox/conversations — message journalisé, envoi non confirmé » : sandbox
+  sans session activée, non bloquant) + les 400 du bug image ci-dessus + un EADDRINUSE
+  historique (double démarrage ancien du serveur, hors session). Console navigateur : 0
+  erreur, 0 avertissement (seuls les logs HMR info) ; 0 erreur de page.
+- Captures (15) : audit-screenshots/e2e-17-01…15-*.png (shell desktop, mobile 390, phonegate,
+  welcome, galerie, mode, identité, menu-recovery, toast erreur image, dashboard, panneau
+  Zernio ×2, WhatsApp mobile 390, transcript final, état final après rechargement).
+
+Stage Summary:
+- A.1 PASS, A.2 PASS, A.3 PASS — B.4 PASS, B.5 PASS, B.6 PASS (12 templates + avancement
+  machine à états), B.7 PASS, B.8 **FAIL — BUG CRITIQUE client** (mime « image/png;base64 »
+  → 400 simulate : la photo ne part JAMAIS du navigateur ; serveur/VLM validés OK par API),
+  B.9 PASS — C.10 PASS, C.11 PASS (puces réelles connectées), C.12 PASS (validation inline,
+  zéro appel API), C.13 PASS (non-activation/non-enregistrement respectés, boutons présents),
+  C.14 PASS — D.15 PASS — E.16 PASS (0×500, uniquement 400 Zernio sortants attendus),
+  E.17 PASS (console propre).
+- BUG n°1 (CRITIQUE, à corriger par le lead) : src/components/whatsapp/chat-input.tsx
+  (~l.112-116) — mime image invalide « image/png;base64 ». Repro : WhatsApp → connecter un
+  numéro → 📷 → joindre n'importe quel PNG → toast erreur + POST /simulate 400. Fix :
+  `const mime = file.type || "image/png"` (ou découpe sur « ; »). Effet : fonctionnalité
+  photo CV (§ extraction VLM) inutilisable depuis l'UI — contournement API uniquement.
+- BUG n°2 (MINEUR, UX) : panneau Zernio — l'erreur de validation téléphone reste affichée
+  après correction de la saisie (ne se clears qu'au prochain submit) ; sans impact
+  fonctionnel.
+- Non-bugs notés : indicateur « saisie… » très bref en local (API ~20 ms — normal) ; une
+  image envoyée à l'état menu est ignorée silencieusement puis le menu est renvoyé (comport
+  -ement moteur cohérent, l'extraction VLM ne démarre qu'à l'étape dédiée).
+
+---
+Task ID: 17-fix
+Agent: F (hotfix QA)
+Task: Correction bug critique MIME photo (chat-input.tsx) + erreur validation persistante (panneau Zernio)
+
+Work Log:
+- Lu le worklog (section Task 17 / Agent E) + les 2 fichiers ciblés. Confirmation du bug n°1 :
+  `dataUrl.slice(5, dataUrl.indexOf(","))` retourne « image/png;base64 » (la 1re virgule est
+  APRÈS « ;base64 ») → rejeté par wInMessageSchema (enum png/jpeg/jpg/webp) → 400.
+- FIX n°1 — src/components/whatsapp/chat-input.tsx (l.111-118, handler du bouton 📷) :
+  ```diff
+  - openFilePicker(imageInputRef, (file, base64, dataUrl) => {
+  -   const comma = dataUrl.indexOf(",");
+  -   const mime = dataUrl.slice(5, comma) || file.type || "image/png";
+  + openFilePicker(imageInputRef, (file, base64) => {
+  +   // file.type = MIME autoritaire du navigateur (ex. « image/png ») ;
+  +   // ne jamais extraire le MIME du data URL (contient « ;base64 »).
+  +   const mime = (file.type || "image/png").toLowerCase();
+  ```
+  Le paramètre dataUrl devient inutilisé → retiré de la signature (même style que le handler
+  PDF existant `(file, base64) => onSendDocument(base64, file.name)`). Extraction base64,
+  genre de message et bouton inchangés.
+- FIX n°2 — src/components/whatsapp/zernio-sandbox-panel.tsx (l.744, Input « Numéro
+  WhatsApp ») : onChange enrichi —
+  ```diff
+  - onChange={(event) => setPhone(event.target.value)}
+  + onChange={(event) => {
+  +   setPhone(event.target.value);
+  +   // Efface l'erreur de validation dès que l'utilisateur corrige le numéro.
+  +   if (phoneError) setPhoneError(null);
+  + }}
+  ```
+  L'erreur inline ne persiste plus après correction (se ré-affiche au submit si toujours
+  invalide — validation inchangée côté handleActivate).
+- Vérifications : `bun run lint` → 0 erreur ; `bunx tsc --noEmit` → 0 erreur (exit 0).
+- Re-test API (curl, dev server hot-reload) : (a) négatif — mime « image/png;base64 » → 400
+  « Données invalides — message.imageMime » (repro exact du bug d'Agent E, confirme la cause
+  racine) ; (b) positif — même image (audit-screenshots/e2e-17-02-mobile-390-cv.png, base64
+  ~55 K car.) avec imageMime « image/png » à l'étape cv_mode → 200 en 0,96 s + VLM RÉEL :
+  « J'ai lu votre CV 📄 … 👤 Awa Ndiaye 💼 Cheffe de projet digital … On continue ? ».
+- Re-test UI (agent-browser 0.38.1) : onglet WhatsApp → numéro frais +237 699 004 218 →
+  « Bonjour » auto → parcours « Créer un CV » → template « Moderne » → étape cv_mode →
+  envoi photo via le flux 📷 (File image/png 41 036 o) → « Image envoyée » + réponse VLM
+  affichée (cv_confirm avec boutons ✅/✏️) → AUCUN toast d'erreur. Conversation serveur :
+  message stocké `"imageMime":"image/png"` (mime propre — preuve du contrat corrigé).
+  Panneau Zernio : « 12 » + « Activer mon numéro » → erreur inline affichée ; saisie d'un
+  chiffre supplémentaire → l'erreur disparaît immédiatement (retour au hint neutre
+  « Format international recommandé… ») ; zéro appel réseau à zernio/sandbox pendant le test.
+- Captures : audit-screenshots/17-fix-photo-vlm-reply.png (réponse VLM dans le chat),
+  17-fix-zernio-error-cleared.png (erreur effacée après correction).
+- dev.log (tail 30) : uniquement le 400 volontaire du test négatif + les 400 Zernio sortants
+  pré-documentés (sandbox sans session) ; 0×500, 0 nouvelle erreur.
+
+Stage Summary:
+- BUG n°1 RÉSOLU : le flux photo 📷 → API passe désormais à 200 avec un mime propre
+  (« image/png », autorité file.type du navigateur) ; extraction VLM confirmée côté API
+  (curl) ET côté UI (agent-browser, réponse « J'ai lu votre CV 📄 » rendue, zéro toast).
+- BUG n°2 RÉSOLU : l'erreur de validation téléphone du panneau Zernio se réinitialise dès
+  que la saisie change (testé : « 12 » → erreur → frappe d'un chiffre → hint neutre).
+- Qualité : lint 0 erreur, tsc --noEmit 0 erreur, diff chirurgical limité aux 2 fichiers
+  ciblés (aucun reformatage), dev.log propre.
+- Aucun problème restant identifié sur les 2 correctifs ; l'extraction VLM peut varier
+  légèrement d'un run à l'autre (non-déterminisme LLM, hors périmètre).
