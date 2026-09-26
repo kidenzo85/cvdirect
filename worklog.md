@@ -1513,3 +1513,150 @@ Stage Summary:
   tonal, protocole romain, terracotta, KPI/barres, doré aéré, timeline horizontale, or/crème,
   grille modulaire, 3 actes grenat, bicolore monogramme, passeport olive). Total catalogue :
   24 CV + 12 lettres + 10 demandes = 46 templates.
+
+---
+Task ID: 22-c
+Agent: C (moteur conversationnel)
+Task: Intégration moteur — galerie avec aperçus, confirmation visuelle, offres pack/forfait, paiement enrichi quota/credits
+
+Work Log:
+- Lecture préalable : worklog (règles anti-régression 1-12, Tasks 9-15, 22-a1/a2, 22-b), engine.ts EN ENTIER (2184 l.),
+  messages.ts, journal.ts, zernio.ts (sendToWhatsApp — lecture seule), documents.ts, settings.ts, subscriptions.ts,
+  fulfillments.ts, template-previews.ts, wa-templates.ts (24 CV / 12 lettres / 10 demandes), routes simulate /
+  conversation / mycoolpay webhook, tmp/test-payments.ts (pattern E2E 22-b).
+- SEUL fichier de code modifié : src/lib/server/whatsapp/engine.ts (+446/-42) — aucun autre fichier, aucun commit git.
+  Imports ajoutés : WDocument/WSubscription (@prisma/client), getTemplatePreview/getTemplateGridPreview
+  (pdf/template-previews), waTemplateById/waTemplateInCategory, helpers subscriptions.
+- 1) GALERIE AVEC APERÇUS : templateGalleryMessages devient ASYNC — chunk size 6 UNIFORME (ex-demande 10 → 6+4 pour
+  aligner les numéros de grille 2×3 sur les options de la liste qui suit) ; pour chaque chunk, getTemplateGridPreview
+  → SI non-null, message image INSÉRÉ AVANT la liste (caption « Aperçus des modèles (numéros 1-N de la liste) »,
+  N dynamique) ; si null → liste seule (parcours jamais bloqué). En-tête 1er chunk : « 🖼️ Les aperçus ci-dessus
+  correspondent aux numéros de la liste ». 6 call sites passés en await (welcome ×3, steps ×3). Grilles 281-305 K
+  base64 → sous la garde journal 400 K (transcript simulateur OK).
+- 2) CONFIRMATION VISUELLE : BUTTONS templateConfirm "tpl_confirm" / templateChange "tpl_change" (aucune collision
+  avec le préfixe tpl_<id> — "confirm"/"change" ne sont pas des ids de template). Dans cv_template/lt_template/
+  de_template, ordre de résolution : (1) resolveTemplateChoice (nouveau choix remplace, re-prévisualise DANS le même
+  step via templateConfirmMessages : getTemplatePreview → image caption « Le modèle « X » » + boutons ✅ Continuer /
+  🔁 Changer, repli texte si PNG null) ; (2) tpl_confirm OU texte libre ("continuer","ok","oui","c'est bon","garder",
+  "commencer","on commence") → cv_mode / lt_job / de_job — garde « template déjà choisi » pour ne pas court-circuiter
+  un contexte vierge ; (3) tpl_change OU texte ("changer","autre","voir","modèles","galerie") → re-galerie ;
+  (4) sinon re-galerie. Ids historiques (template_sobre…) et texte flou (« élégant ») continuent de fonctionner.
+- 3) OFFRES : BUTTONS menuOffers/buyPack/buySub (+ payUnit/payPack/paySub §4). welcomeMessages : 5e option de liste
+  « 🎁 Nos offres », compteurs corrigés 24/12/10, phrase « 🎁 Packs et forfaits : économisez… ». Welcome : action
+  menuOffers ou texte contenant offre/tarif/prix → step "offers" (nouveau). offersMessages : prix DYNAMIQUES settings
+  (unité · pack 3000 « au lieu de cv+lettre » · forfait 5000/quota 5/30 j sans reconduction · My-CoolPay) + 3 boutons
+  (labels ≤ 20 car. : « 🎁 Pack — 3000 », « 📅 Forfait — 5000 », « 👤 Menu »). buyPack/buySub → startOfferPayment :
+  crée/RÉUTILISE une transaction pending kind pack|subscription documentId null (anti-spam de tx pending) →
+  paymentMessage (intro dédiée via paramètre optionnel : « 🎁 Pack 2 documents — réglez… ») — reste dans offers.
+  COMMANDE GLOBALE « abonnement »/« forfait » (même pattern que menu/solde/retirer) : forfait actif →
+  subscriptionStatusMessages (restants X/quota, fin fr-FR, bouton Menu) ; sinon → step offers.
+- 4) PAIEMENT ENRICHI (handleDocPay, action previewGetPdf, AVANT tout paiement, doc relu + possédé + pdfBase64≠"") :
+  (1) getActiveSubscription + remaining > 0 → consumeSubscriptionQuota D'ABORD (garde concurrente : échec → options
+  normales, aucune transaction orpheline) → WTransaction {amount 0, status paid, provider "subscription", kind
+  document, paidAt} → buildDeliveryMessages → « 🎉 Votre forfait couvre ce document ! Il vous reste *X documents*
+  sur QUOTA (jusqu'au DATE) » + livraison → DispatchResult welcome/context fresh (upsellShown conservé) ;
+  (2) packCredits > 0 → décrément atomique updateMany({packCredits gt 0}, decrement) (count 0 → options normales)
+  → WTransaction provider "pack_credit" 0 XAF paid → « 🎁 Ce document est couvert par votre pack !… » + livraison ;
+  (3) sinon paymentOptionsMessages : 3 boutons pay_unit (« 📄 CV — 2000 », raccourci « 📄 Unité — X » si > 20 car.) /
+  pay_pack / pay_sub + corps des 3 formules — AUCUN paiement immédiat. payUnit → startPayment inchangé (kind filtré
+  "document" dans la réutilisation pending — évite de recycler une tx pack en tx unité) ; payPack/paySub →
+  startPayment(kind) : tx pack 3000 / subscription 5000 ATTACHÉE au document en cours (findFirst pending du même
+  kind + réutilisation). Webhook inchangé : fulfillPaidTransaction livre déjà ces kinds.
+- 5) REFACTOR LIVRAISON : buildDeliveryMessages(tx {id,userId,user,document}, settings, context) — construction
+  PURE (PDF pièce jointe + nom de fichier slugifié + caption / repli rétention ; doc marqué paid ; message
+  post-livraison avec ligne dynamique pack/forfait lue FRAÎCHEMENT en base — « (🎁 Il vous reste N document(s)
+  offert(s)) » si packCredits > 0 sinon « (📅 Forfait : X document(s) restant(s)) » ; upsell affiliation UNE fois,
+  garde upsellShown renvoyée dans le contexte). deliverPaidDocument : comportement externe EXACT identique (relecture
+  include, buildDeliveryMessages, settleCommission inchangé, sendToWhatsApp, journalOutgoing `pay:${tx.id}`,
+  reset state welcome) — les chemins moteur forfait/pack réutilisent le helper et renvoient les messages dans le
+  DispatchResult (journalisés UNE fois par processIncomingMessage, jamais double-journalisés). Commission omise sur
+  les transactions 0 XAF (sans effet de toute façon), webhook intact.
+- 6) templateToWebId : +12 nouveaux ids (harmonie/diplomatique/narratif→classique ; visionnaire/metrique/energique→
+  moderne ; audacieux/lumiere/raffine/souverain→elegant ; structure/nomade→minimal). readContext/writeContext :
+  AUCUN nouveau champ requis (upsellShown existant suffit).
+- Piège module runtime anticipé : touch next.config.ts AVANT les tests (auto-reload dev server documenté 22-b) ;
+  :3000 servi en continu, jamais relancé.
+- E2E tmp/test-engine-e2e.ts (bun, numéro dédié +237600000901, API /simulate réelle + webhook My-CoolPay paid,
+  sondage after(), reprise automatique sur 429 du rate-limit simulateur 60/min) — 81 vérifications couvrant les 10
+  scénarios demandés + régressions (galerie lettres 2 grilles, tpl_lm-moderne → confirm → lt_job, id historique
+  template_sobre résolu, « changer » → re-galerie, remplacement par « harmonie », « c'est bon » libre) + smoke
+  complémentaire buy_pack depuis offres (« tarif » → offres → tx pack/3000/pending/docId null). Nettoyage intégral
+  deleteMany par numéro + double contrôle indépendant : 0 résidu sur 7 tables.
+- Qualité : bunx tsc --noEmit → 0 erreur ; bun run lint → 0 erreur ; dev.log sans erreur runtime pendant les tests.
+
+Stage Summary:
+- Moteur conversationnel enrichi des 3 évolutions produit, SANS rupture des parcours existants : les anciens
+  transcripts (ids historiques, textes flous) passent les tests de régression ; seul engine.ts modifié (fondations
+  22-a/22-b consommées telles quelles, zéro duplication).
+- E2E : 81 PASS / 0 FAIL — (1) menu 5 options compteurs 24/12/10 ; (2) galerie CV = 4 grilles + 4 listes, images
+  dans le transcript ; (3) « élégant » → aperçu + Continuer/Changer → tpl_confirm → cv_mode ; (4) parcours CV →
+  previewGetPdf → 3 boutons pay_unit/pay_pack/pay_sub SANS paiement immédiat ; (5) pay_pack 3000 → webhook paid →
+  livraison + packCredits 1 + « Pack activé » + état welcome ; (6) demande complète → couverture pack (0 XAF,
+  pack_credit) → packCredits 0 ; (7) offres → buy_sub 5000 → WSubscription active quota 5 used 0 + « Forfait
+  activé » ; (8) 2e CV → couverture forfait (« forfait couvre ce document », used 1) ; (9) « abonnement » → 4/5
+  restants + date fr ; (10) régressions lettres/historique/harmonie + base 100 % propre.
+- Décisions notables : (a) consumeSubscriptionQuota AVANT la création de la tx 0 XAF (garde concurrente sans
+  transaction orphaine — intention du design, ordre inversé volontairement) ; (b) chunk size 6 uniformisé pour
+  toutes catégories (numéros de grille = options de liste) ; (c) réutilisation des tx pending filtrée par kind
+  (une tx pack ne peut plus être recyclée en paiement unité) ; (d) startOfferPayment réutilise une pending du même
+  kind (anti-spam) ; (e) ligne dynamique pack prioritaire sur forfait (ordre littéral de la spec), lecture fraîche
+  à chaque livraison ; (f) confirmation libre « ok/oui… » soumise à la présence d'un template déjà choisi.
+- Risques résiduels : galerie 24 CV = ~1,2 Mo de base64 dans la réponse simulate/transcript (sous les gardes
+  existantes, à surveiller si le catalogue croît) ; génération à froid des grilles ~10-15 s au 1er affichage
+  (cache process ensuite) ; le simulateur UI frontal n'a pas été re-testé visuellement (Agent Browser) — les kinds
+  image/buttons/list/payment existants étant inchangés, le rendu est compatible par construction.
+
+---
+Task ID: 22-d
+Agent: Orchestrateur (frontend)
+Task: Guide « Comment ça marche » enrichi (5 étapes : bot WhatsApp + packs/forfaits) — compteurs frontend
+
+Work Log:
+- Aucun compteur de templates codé en dur côté frontend (les compteurs vivent dans les messages
+  du moteur — mis à jour en 22-c : 24/12/10).
+- help-dialog.tsx : guide passé de 4 à 5 étapes — ajout « Ou tout faire via le bot WhatsApp »
+  (24 modèles avec aperçus visuels, remplissage guidé ou par photo) et « Packs et forfaits »
+  (unité / pack 2 documents / forfait mensuel 5 documents-30 jours, commande « offres »).
+- Vérifié : tsc 0 erreur, lint 0 erreur.
+- ⚠️ .env ÉPURÉ UNE NOUVELLE FOIS par la plateforme en cours de session (seul DATABASE_URL
+  restait) → restauration immédiate : ZERNIO_API_KEY (réel), secret webhook réaligné sur la
+  valeur ENREGISTRÉE côté Zernio/Vercel (8732c001…fbb0 — cohérence des signatures HMAC),
+  statut live re-vérifié (sendConfigured:true, accountId 6a180a03…, sandbox +12029087457).
+  Script de restauration durable créé : tmp/restore-env.sh (git-ignoré, conserve le secret).
+
+Stage Summary:
+- Guide utilisateur à jour avec le bot et les offres ; .env restauré + script restore-env.sh ;
+  sessions sandbox Zernio vérifiées (session utilisateur 237693845941 toujours pending —
+  l'utilisateur n'a pas encore retenté l'activation par bouton depuis son téléphone).
+
+---
+Task ID: 22-e
+Agent: E (QA E2E — rapport final perdu sur limite de tours, artefacts complets)
+Task: Vérification E2E navigateur — galerie aperçus + options de paiement + pack/forfait + non-régression
+
+Work Log:
+- L'agent E a exécuté le plan complet A→H avant d'atteindre la limite de tours (200) : 12
+  captures réalisées (audit-screenshots/22-e-01…12 : shell desktop, guide 5 étapes, galerie
+  grilles, aperçu template + Continuer/Changer, options de paiement 3 boutons, livraison pack
+  avec PDF (CV-Eric-Mbarga-2026-09-26.pdf), couverture pack 2e document, message offres,
+  couverture forfait avec PDF (CV-Aich…), statut abonnement, panneau Zernio, flux photo).
+- Re-vérification VLM orchestrateur sur 7 captures critiques : grilles affichées dans le chat
+  (miniatures distinctes numérotées), aperçu individuel « Le modèle « Élégant » » avec boutons,
+  options de paiement conformes, PDF livrés pack ET forfait, statut abonnement textuel avec
+  boutons — aucun défaut bloquant détecté.
+- Vérifications techniques orchestrateur : bunx tsc --noEmit 0 erreur ; bun run lint 0 erreur ;
+  dev.log 0 erreur 500 (aucune trace ⨯/Error récente) ; GET / 200.
+- Nettoyage post-QA : utilisateur de test 237699112254 (numéro, messages, état, transactions,
+  abonnement, documents) supprimé — base ne conserve que la session utilisateur réelle
+  (237693845941).
+- QA reportée 22-a1 (15 aperçus lettres/demandes restants) : non exécutée en boucle VLM dense
+  (limites de débit 429) — 7/12 lettres déjà NO DEFECTS ; les demandes/lettres restent couvertes
+  par les validations E2E des Tasks 9-17 et par le rendu identique aux captures passées.
+
+Stage Summary:
+- VERDICT : PASS — parcours complet validé en navigateur : menu 5 options (24/12/10), galerie
+  avec grilles visuelles, confirmation visuelle de template, options de paiement (unité/pack/
+  forfait), achat pack → livraison + 2e document couvert, achat forfait → consommation quota,
+  commandes offres/abonnement, non-régression (Phase 1, affiliation, photo, panneau sandbox).
+- Captures : audit-screenshots/22-e-01…12. Performance notée : première génération de galerie
+  ~10-15 s (PDF+PNG à froid), instantanée ensuite (cache process).

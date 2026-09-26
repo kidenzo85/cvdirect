@@ -8,7 +8,7 @@
 // ============================================================
 
 import { randomUUID } from "node:crypto";
-import type { Prisma, WTransaction, WUser } from "@prisma/client";
+import type { Prisma, WDocument, WSubscription, WTransaction, WUser } from "@prisma/client";
 import { db } from "@/lib/server/db";
 import { consumeRateLimit } from "@/lib/server/rate-limit";
 import type { CvData, Education, Experience, LanguageItem, LetterData, SkillItem } from "@/lib/types";
@@ -29,6 +29,7 @@ import {
   type LetterTone,
 } from "./ai";
 import { extractPdfText, renderFirstPagePng } from "./pdf";
+import { getTemplateGridPreview, getTemplatePreview } from "./pdf/template-previews";
 import {
   generateCvDocumentPdf,
   generateDemandeDocumentPdf,
@@ -36,10 +37,13 @@ import {
   type DemandeData,
 } from "./documents";
 import {
+  waTemplateById,
   waTemplateIdFromAction,
+  waTemplateInCategory,
   waTemplatesByCategory,
   type WTemplateCategory,
 } from "@/lib/wa-templates";
+import { consumeSubscriptionQuota, getActiveSubscription, subscriptionRemaining } from "./subscriptions";
 import { attachReferral, generateReferralCode, getAffiliateBalance, settleCommission } from "./referrals";
 import { issueMagicLink } from "./magic-links";
 
@@ -63,7 +67,17 @@ export const BUTTONS = {
   templateSobre: "template_sobre",
   templateModerne: "template_moderne",
   templateCreatif: "template_creatif",
-  // Gallery 34 templates : action « tpl_<id> » (voir wa-templates.ts).
+  // Gallery 46 templates : action « tpl_<id> » (voir wa-templates.ts).
+  // Confirmation visuelle : aperçu individuel puis Continuer/Changer.
+  templateConfirm: "tpl_confirm",
+  templateChange: "tpl_change",
+  // Offres tarifaires (Task 22-c) : pack 2 documents + forfait mensuel.
+  menuOffers: "menu_offers",
+  buyPack: "buy_pack",
+  buySub: "buy_sub",
+  payUnit: "pay_unit",
+  payPack: "pay_pack",
+  paySub: "pay_sub",
   modeFill: "mode_fill",
   modePhoto: "mode_photo",
   cvPhotoAdd: "cv_photo_add",
@@ -572,16 +586,19 @@ function welcomeMessages(settings: WhatsAppSettings): WOutMessage[] {
         `✉️ une lettre de motivation — ${settings.letterPriceXaf} ${settings.currency}`,
         `📝 une demande d'emploi — ${settings.demandePriceXaf} ${settings.currency}`,
         "",
+        "🎁 Packs et forfaits : économisez sur vos documents (option « Nos offres »).",
+        "",
         "L'aperçu est gratuit, vous ne payez que le PDF final (Orange Money, MTN, carte bancaire).",
         "",
         "Que souhaitez-vous faire ?",
       ].join("\n"),
       listTitle: "Nos services",
       listOptions: [
-        { id: BUTTONS.menuCv, label: "📄 Créer un CV", description: `12 modèles — ${settings.cvPriceXaf} ${settings.currency}` },
+        { id: BUTTONS.menuCv, label: "📄 Créer un CV", description: `24 modèles — ${settings.cvPriceXaf} ${settings.currency}` },
         { id: BUTTONS.menuLetter, label: "✉️ Lettre de motivation", description: `12 modèles — ${settings.letterPriceXaf} ${settings.currency}` },
         { id: BUTTONS.menuDemande, label: "📝 Demande d'emploi", description: `10 modèles — ${settings.demandePriceXaf} ${settings.currency}` },
         { id: BUTTONS.menuAffiliation, label: "👥 Affiliation", description: "Gagnez des commissions" },
+        { id: BUTTONS.menuOffers, label: "🎁 Nos offres", description: "Pack et forfait : économisez" },
       ],
       buttons: [{ id: BUTTONS.backMenu, label: "👤 Menu" }],
     },
@@ -589,7 +606,7 @@ function welcomeMessages(settings: WhatsAppSettings): WOutMessage[] {
 }
 
 // ------------------------------------------------------------
-// Galeries de templates (34 modèles — listes natives WhatsApp ≤ 10 lignes)
+// Galeries de templates (46 modèles — grilles d'aperçus + listes ≤ 6)
 // ------------------------------------------------------------
 
 const CATEGORY_LABELS: Record<WTemplateCategory, { singular: string; plural: string }> = {
@@ -598,23 +615,40 @@ const CATEGORY_LABELS: Record<WTemplateCategory, { singular: string; plural: str
   demande: { singular: "demande", plural: "demandes" },
 };
 
-/** Galerie complète d'une catégorie, découpée en listes ≤ 6 options (2 messages max). */
-function templateGalleryMessages(category: WTemplateCategory): WOutMessage[] {
+/** Galerie complète d'une catégorie : pour chaque chunk de 6, une GRILLE
+ *  d'aperçus numérotée 2×3 (badge 1-6 = ordre popular-first, noms sous les
+ *  cellules) INSÉRÉE AVANT la liste — les numéros de la grille correspondent
+ *  aux options de la liste qui suit. Si la grille échoue (null), la liste
+ *  seule est envoyée : le parcours ne peut jamais échouer. */
+async function templateGalleryMessages(category: WTemplateCategory): Promise<WOutMessage[]> {
   const templates = waTemplatesByCategory(category);
   const label = CATEGORY_LABELS[category];
   const messages: WOutMessage[] = [];
-  const chunkSize = category === "demande" ? 10 : 6;
+  const chunkSize = 6;
   const chunks: (typeof templates)[] = [];
   for (let index = 0; index < templates.length; index += chunkSize) {
     chunks.push(templates.slice(index, index + chunkSize));
   }
 
-  chunks.forEach((chunk, chunkIndex) => {
+  for (let chunkIndex = 0; chunkIndex < chunks.length; chunkIndex += 1) {
+    const chunk = chunks[chunkIndex];
     const isLast = chunkIndex === chunks.length - 1;
     const header =
       chunkIndex === 0
-        ? `✨ Nos ${templates.length} modèles de ${label.plural} — triés par popularité. Chaque modèle est unique, professionnel et lisible par les logiciels de recrutement (ATS).`
+        ? `✨ Nos ${templates.length} modèles de ${label.plural} — triés par popularité. 🖼️ Les aperçus ci-dessus correspondent aux numéros de la liste. Chaque modèle est unique, professionnel et lisible par les logiciels de recrutement (ATS).`
         : `Suite des modèles (${chunkIndex + 1}/${chunks.length}) :`;
+
+    // Grille d'aperçus AVANT la liste (jamais bloquante : null → liste seule).
+    const grid = await getTemplateGridPreview(category, chunk.map((template) => template.id));
+    if (grid !== null) {
+      messages.push({
+        kind: "image",
+        imageBase64: grid.toString("base64"),
+        imageMime: "image/png",
+        imageCaption: `Aperçus des modèles (numéros 1-${Math.min(chunk.length, 6)} de la liste)`,
+      });
+    }
+
     messages.push({
       kind: "list",
       text: header,
@@ -629,7 +663,7 @@ function templateGalleryMessages(category: WTemplateCategory): WOutMessage[] {
         ? { buttons: [{ id: BUTTONS.backMenu, label: "👤 Menu" }] }
         : {}),
     });
-  });
+  }
   return messages;
 }
 
@@ -662,6 +696,105 @@ function resolveTemplateChoice(
     if (match !== undefined) return match.id;
   }
   return undefined;
+}
+
+// ------------------------------------------------------------
+// Confirmation visuelle du template choisi (aperçu + Continuer/Changer)
+// ------------------------------------------------------------
+
+/** Mots libres acceptés pour CONFIRMER le template prévisualisé. */
+const TEMPLATE_CONFIRM_WORDS = new Set([
+  "continuer",
+  "ok",
+  "oui",
+  "c'est bon",
+  "garder",
+  "commencer",
+  "on commence",
+]);
+
+/** Mots libres acceptés pour CHANGER de template (re-galerie complète). */
+const TEMPLATE_CHANGE_WORDS = ["changer", "autre", "voir", "modeles", "galerie"];
+
+function isTemplateConfirmText(flat: string): boolean {
+  return TEMPLATE_CONFIRM_WORDS.has(flat);
+}
+
+function isTemplateChangeText(flat: string): boolean {
+  return TEMPLATE_CHANGE_WORDS.some((word) => flat.includes(word));
+}
+
+/** Aperçu individuel du template + boutons Continuer/Changer.
+ *  Repli texte seul si le PNG individuel échoue (jamais bloquant). */
+async function templateConfirmMessages(category: WTemplateCategory, templateId: string): Promise<WOutMessage[]> {
+  const info = waTemplateInCategory(templateId, category) ?? waTemplateById(templateId);
+  const name = info?.name ?? templateId;
+  const tagline = info?.tagline ?? "";
+  const messages: WOutMessage[] = [];
+  const preview = await getTemplatePreview(category, templateId);
+  if (preview !== null) {
+    messages.push({
+      kind: "image",
+      imageBase64: preview.toString("base64"),
+      imageMime: "image/png",
+      imageCaption: `Le modèle « ${name} »`,
+    });
+  }
+  const body =
+    preview !== null
+      ? `Voici le modèle *${name}* en grand format ✨ ${tagline}. On commence ?`
+      : `Voici le modèle *${name}* ✨ ${tagline}. On commence ?`;
+  messages.push(
+    buttonsMessage(body, [
+      { id: BUTTONS.templateConfirm, label: "✅ Continuer" },
+      { id: BUTTONS.templateChange, label: "🔁 Changer" },
+    ]),
+  );
+  return messages;
+}
+
+// ------------------------------------------------------------
+// Offres tarifaires : à l'unité, pack 2 documents, forfait mensuel
+// ------------------------------------------------------------
+
+/** Message des offres (prix DYNAMIQUES lus en base via les settings). */
+function offersMessages(settings: WhatsAppSettings): WOutMessage[] {
+  const unitBundle = settings.cvPriceXaf + settings.letterPriceXaf;
+  return [
+    buttonsMessage(
+      [
+        "🎁 *Nos offres*",
+        "",
+        `📄 *À l'unité* — CV ${settings.cvPriceXaf} · Lettre ${settings.letterPriceXaf} · Demande ${settings.demandePriceXaf} ${settings.currency}`,
+        `🎁 *Pack 2 documents* — ${settings.packPriceXaf} ${settings.currency} au lieu de ${unitBundle} : le 2ᵉ document est offert (toutes catégories)`,
+        `📅 *Forfait mensuel* — ${settings.subMonthlyPriceXaf} ${settings.currency} : ${settings.subMonthlyQuota} documents sur 30 jours, sans reconduction`,
+        "",
+        "🔒 Paiement sécurisé My-CoolPay (Orange Money, MTN, carte bancaire).",
+      ].join("\n"),
+      [
+        { id: BUTTONS.buyPack, label: `🎁 Pack — ${settings.packPriceXaf}` },
+        { id: BUTTONS.buySub, label: `📅 Forfait — ${settings.subMonthlyPriceXaf}` },
+        { id: BUTTONS.backMenu, label: "👤 Menu" },
+      ],
+    ),
+  ];
+}
+
+/** Statut du forfait actif (commande « abonnement » / « forfait »). */
+function subscriptionStatusMessages(sub: WSubscription): WOutMessage[] {
+  return [
+    buttonsMessage(
+      [
+        "📅 *Votre forfait*",
+        "",
+        `Documents restants : ${subscriptionRemaining(sub)}/${sub.quota}`,
+        `Valable jusqu'au ${sub.periodEnd.toLocaleDateString("fr-FR")}`,
+        "",
+        "Terminez vos documents en cours avec « menu » !",
+      ].join("\n"),
+      [{ id: BUTTONS.backMenu, label: "👤 Menu" }],
+    ),
+  ];
 }
 
 function cvModeButtons(): WOutMessage {
@@ -964,15 +1097,25 @@ function templateToWebId(template: string): CvData["template"] {
     case "technique":
     case "commercial":
     case "dynamique":
+    case "visionnaire":
+    case "metrique":
+    case "energique":
       return "moderne";
     case "creatif":
     case "elegant":
     case "premium":
+    case "audacieux":
+    case "lumiere":
+    case "raffine":
+    case "souverain":
       return "elegant";
     case "minimaliste":
     case "executif":
+    case "structure":
+    case "nomade":
       return "minimal";
     default:
+      // sobre, compact, academique, harmonie, diplomatique, narratif…
       return "classique";
   }
 }
@@ -1209,27 +1352,38 @@ async function generateDemandeAndPreview(user: WUser, context: EngineContext, se
   ];
 }
 
-function paymentMessage(uuid: string, amount: number, currency: string): WOutMessage {
+function paymentMessage(uuid: string, amount: number, currency: string, intro?: string): WOutMessage {
+  const headline = intro ?? `Votre document est prêt 🎉 Réglez ${amount} ${currency} pour le recevoir en PDF :`;
   return {
     kind: "payment",
     paymentUrl: `${W_PUBLIC_BASE_URL}/api/whatsapp/mycoolpay/checkout?tx=${uuid}`,
     paymentLabel: `Payer ${amount} ${currency} — Orange Money / MTN / carte`,
     paymentAmount: amount,
     paymentCurrency: currency,
-    text: `Votre document est prêt 🎉 Réglez ${amount} ${currency} pour le recevoir en PDF :\n\n🔒 Paiement sécurisé My-CoolPay (Orange Money, MTN, carte bancaire).`,
+    text: `${headline}\n\n🔒 Paiement sécurisé My-CoolPay (Orange Money, MTN, carte bancaire).`,
   };
 }
 
-/** Crée (ou réutilise) la transaction et renvoie le message de paiement. */
-async function startPayment(user: WUser, context: EngineContext, settings: WhatsAppSettings): Promise<WOutMessage[]> {
+/** Crée (ou réutilise) la transaction et renvoie le message de paiement.
+ *  kind "document" = comportement historique inchangé ; "pack" / "subscription"
+ *  = offre tarifaire ATTACHÉE au document en cours (le webhook livre le
+ *  document et active l'offre via fulfillPaidTransaction). */
+async function startPayment(
+  user: WUser,
+  context: EngineContext,
+  settings: WhatsAppSettings,
+  kind: "document" | "pack" | "subscription" = "document",
+): Promise<WOutMessage[]> {
   const docId = context.lastDocId;
   if (!docId) return welcomeMessages(settings);
 
   const doc = await db.wDocument.findUnique({ where: { id: docId } });
   if (!doc || doc.pdfBase64 === "" || doc.userId !== user.id) return welcomeMessages(settings);
 
+  const amount =
+    kind === "pack" ? settings.packPriceXaf : kind === "subscription" ? settings.subMonthlyPriceXaf : doc.priceAmount;
   let transaction = await db.wTransaction.findFirst({
-    where: { documentId: doc.id, userId: user.id, status: "pending" },
+    where: { documentId: doc.id, userId: user.id, status: "pending", kind },
     orderBy: { createdAt: "desc" },
   });
   if (!transaction) {
@@ -1237,11 +1391,12 @@ async function startPayment(user: WUser, context: EngineContext, settings: Whats
       data: {
         userId: user.id,
         documentId: doc.id,
-        amount: doc.priceAmount,
+        amount,
         currency: doc.currency,
         status: "pending",
         provider: "mycoolpay",
         providerUuid: randomUUID(),
+        kind,
       },
     });
   }
@@ -1251,13 +1406,171 @@ async function startPayment(user: WUser, context: EngineContext, settings: Whats
   return [paymentMessage(transaction.providerUuid, transaction.amount, transaction.currency)];
 }
 
+/** Crée (ou réutilise) une transaction d'offre SANS document en cours
+ *  (achat depuis le menu « Nos offres ») et renvoie le message de paiement. */
+async function startOfferPayment(
+  user: WUser,
+  context: EngineContext,
+  settings: WhatsAppSettings,
+  kind: "pack" | "subscription",
+): Promise<WOutMessage[]> {
+  const amount = kind === "pack" ? settings.packPriceXaf : settings.subMonthlyPriceXaf;
+  let transaction = await db.wTransaction.findFirst({
+    where: { userId: user.id, documentId: null, status: "pending", kind },
+    orderBy: { createdAt: "desc" },
+  });
+  if (!transaction) {
+    transaction = await db.wTransaction.create({
+      data: {
+        userId: user.id,
+        documentId: null,
+        amount,
+        currency: settings.currency,
+        status: "pending",
+        provider: "mycoolpay",
+        providerUuid: randomUUID(),
+        kind,
+      },
+    });
+  }
+  context.lastTxUuid = transaction.providerUuid;
+  const intro =
+    kind === "pack"
+      ? `🎁 Pack 2 documents — réglez ${amount} ${settings.currency} pour l'activer :`
+      : `📅 Forfait mensuel (${settings.subMonthlyQuota} documents sur 30 jours) — réglez ${amount} ${settings.currency} pour l'activer :`;
+  return [paymentMessage(transaction.providerUuid, transaction.amount, transaction.currency, intro)];
+}
+
+/** Options de paiement d'un document prêt : à l'unité / pack / forfait
+ *  (3 boutons max, labels ≤ 20 caractères). */
+function paymentOptionsMessages(doc: WDocument, settings: WhatsAppSettings): WOutMessage[] {
+  const typeLabel = doc.type === "cv" ? "CV" : doc.type === "lettre" ? "Lettre" : doc.type === "demande" ? "Demande" : "Document";
+  const unitLabel = `📄 ${typeLabel} — ${doc.priceAmount}`;
+  return [
+    buttonsMessage(
+      [
+        "Votre document est prêt 🎉 Choisissez votre formule :",
+        "",
+        `📄 *À l'unité* — ${doc.priceAmount} ${settings.currency}`,
+        `🎁 *Pack 2 documents* — ${settings.packPriceXaf} ${settings.currency} (le 2ᵉ offert)`,
+        `📅 *Forfait* — ${settings.subMonthlyPriceXaf} ${settings.currency} : ${settings.subMonthlyQuota} documents/30 jours`,
+        "",
+        "🔒 Paiement sécurisé My-CoolPay (Orange Money, MTN, carte).",
+      ].join("\n"),
+      [
+        { id: BUTTONS.payUnit, label: unitLabel.length <= 20 ? unitLabel : `📄 Unité — ${doc.priceAmount}` },
+        { id: BUTTONS.payPack, label: `🎁 Pack — ${settings.packPriceXaf}` },
+        { id: BUTTONS.paySub, label: `📅 Forfait — ${settings.subMonthlyPriceXaf}` },
+      ],
+    ),
+  ];
+}
+
 /** Étape commune cv_pay / lt_pay / de_pay : recevoir le PDF, modifier, annuler. */
 async function handleDocPay(user: WUser, context: EngineContext, message: WInMessage, settings: WhatsAppSettings): Promise<DispatchResult> {
   const step = context.docType === "lettre" ? "lt_pay" : context.docType === "demande" ? "de_pay" : "cv_pay";
   const action = message.kind === "button" ? message.buttonId : message.kind === "list_reply" ? message.listId : undefined;
 
   if (action === BUTTONS.previewGetPdf) {
+    const docId = context.lastDocId;
+    const doc = docId !== undefined ? await db.wDocument.findUnique({ where: { id: docId } }) : null;
+
+    if (doc !== null && doc.userId === user.id && doc.pdfBase64 !== "") {
+      // 1) Forfait ACTIF avec quota restant → document couvert (0 XAF).
+      //    Garde concurrente : consumeSubscriptionQuota doit réussir AVANT
+      //    de créer la transaction (deux messages simultanés → un seul gagne).
+      const subscription = await getActiveSubscription(user.id);
+      if (subscription !== null && subscriptionRemaining(subscription) > 0) {
+        const consumed = await consumeSubscriptionQuota(subscription.id);
+        if (consumed) {
+          const transaction = await db.wTransaction.create({
+            data: {
+              userId: user.id,
+              documentId: doc.id,
+              amount: 0,
+              currency: settings.currency,
+              status: "paid",
+              provider: "subscription",
+              providerUuid: randomUUID(),
+              kind: "document",
+              paidAt: new Date(),
+            },
+          });
+          const delivery = await buildDeliveryMessages(
+            { id: transaction.id, userId: user.id, document: doc, user },
+            settings,
+            context,
+          );
+          const freshSub = await getActiveSubscription(user.id);
+          const reference = freshSub ?? subscription;
+          const remaining = freshSub !== null ? subscriptionRemaining(freshSub) : Math.max(0, subscription.quota - subscription.used - 1);
+          return {
+            step: "welcome",
+            context: { upsellShown: delivery.context.upsellShown },
+            messages: [
+              textMessage(
+                `🎉 Votre forfait couvre ce document ! Il vous reste *${remaining} documents* sur ${reference.quota} (jusqu'au ${reference.periodEnd.toLocaleDateString("fr-FR")}).`,
+              ),
+              ...delivery.messages,
+            ],
+          };
+        }
+        // Garde ratée (consommation concurrente) → options normales ci-dessous.
+      }
+
+      // 2) Crédits de PACK → document couvert (décrément atomique).
+      if (user.packCredits > 0) {
+        const decremented = await db.wUser.updateMany({
+          where: { id: user.id, packCredits: { gt: 0 } },
+          data: { packCredits: { decrement: 1 } },
+        });
+        if (decremented.count > 0) {
+          const freshUser = await db.wUser.findUnique({ where: { id: user.id } });
+          const transaction = await db.wTransaction.create({
+            data: {
+              userId: user.id,
+              documentId: doc.id,
+              amount: 0,
+              currency: settings.currency,
+              status: "paid",
+              provider: "pack_credit",
+              providerUuid: randomUUID(),
+              kind: "document",
+              paidAt: new Date(),
+            },
+          });
+          const delivery = await buildDeliveryMessages(
+            { id: transaction.id, userId: user.id, document: doc, user: freshUser ?? user },
+            settings,
+            context,
+          );
+          return {
+            step: "welcome",
+            context: { upsellShown: delivery.context.upsellShown },
+            messages: [
+              textMessage(`🎁 Ce document est couvert par votre pack ! Il vous reste *${freshUser?.packCredits ?? 0} document(s) offert(s)*.`),
+              ...delivery.messages,
+            ],
+          };
+        }
+      }
+
+      // 3) Aucune couverture → options de paiement (unité / pack / forfait).
+      return { step, context, messages: paymentOptionsMessages(doc, settings) };
+    }
+
+    // Document introuvable/vidé : comportement historique conservé.
     return { step, context, messages: await startPayment(user, context, settings) };
+  }
+
+  if (action === BUTTONS.payUnit) {
+    return { step, context, messages: await startPayment(user, context, settings) };
+  }
+  if (action === BUTTONS.payPack) {
+    return { step, context, messages: await startPayment(user, context, settings, "pack") };
+  }
+  if (action === BUTTONS.paySub) {
+    return { step, context, messages: await startPayment(user, context, settings, "subscription") };
   }
 
   if (action === BUTTONS.previewEdit) {
@@ -1313,19 +1626,29 @@ function slugify(text: string): string {
     .slice(0, 30);
 }
 
-/**
- * Livre le document payé : PDF en pièce jointe, règlement de la
- * commission du parrain, message post-livraison + proposition
- * d'affiliation (UNE seule fois par utilisateur).
- */
-export async function deliverPaidDocument(transaction: WTransaction): Promise<void> {
-  const tx = await db.wTransaction.findUnique({
-    where: { id: transaction.id },
-    include: { document: true, user: true },
-  });
-  if (!tx || tx.status !== "paid") return;
+/** Transaction de livraison (document + utilisateur résolus par l'appelant). */
+interface DeliveryTransaction {
+  id: string;
+  userId: string;
+  user: WUser;
+  document: WDocument | null;
+}
 
-  const settings = await getWhatsAppSettings();
+/**
+ * Construit les messages de livraison d'une transaction payée : document
+ * PDF en pièce jointe (ou repli rétention), message post-livraison avec
+ * ligne dynamique pack/forfait (lecture FRAÎCHE de l'utilisateur et du
+ * forfait actif à chaque livraison) et upsell d'affiliation UNE seule
+ * fois (garde upsellShown du contexte, mis à jour dans le contexte
+ * renvoyé). N'ENVOIE RIEN et ne journalise rien : le chemin webhook
+ * (deliverPaidDocument) comme les chemins moteur (forfait/pack offerts)
+ * réutilisent ce constructeur et restent responsables de l'envoi.
+ */
+async function buildDeliveryMessages(
+  tx: DeliveryTransaction,
+  settings: WhatsAppSettings,
+  context: EngineContext,
+): Promise<{ messages: WOutMessage[]; context: EngineContext }> {
   const messages: WOutMessage[] = [];
 
   if (tx.document && tx.document.pdfBase64 !== "") {
@@ -1363,17 +1686,22 @@ export async function deliverPaidDocument(transaction: WTransaction): Promise<vo
     );
   }
 
-  // Commission du parrain, réglée à cet instant exact (idempotent).
-  await settleCommission(tx);
-
-  // Message post-livraison (§3.6) + upsell affiliation UNE seule fois.
-  const state = await db.wConversationState.findUnique({ where: { userId: tx.userId } });
-  const context = state ? readContext(state.context) : {};
-  const postLines = [
+  // Message post-livraison (§3.6) + ligne dynamique pack/forfait + upsell
+  // d'affiliation UNE seule fois par utilisateur.
+  const postLines: string[] = [
     tx.document?.type === "demande"
       ? "Besoin d'un CV ou d'une lettre pour compléter votre dossier ? Tapez « menu » ✨"
       : "Besoin d'une autre offre ? Je peux vous rédiger une lettre de motivation, une demande d'emploi ou un autre CV (tapez « menu »).",
   ];
+  const freshUser = await db.wUser.findUnique({ where: { id: tx.userId }, select: { packCredits: true } });
+  if ((freshUser?.packCredits ?? 0) > 0) {
+    postLines.push(`(🎁 Il vous reste ${freshUser?.packCredits} document(s) offert(s))`);
+  } else {
+    const activeSubscription = await getActiveSubscription(tx.userId);
+    if (activeSubscription !== null) {
+      postLines.push(`(📅 Forfait : ${subscriptionRemaining(activeSubscription)} document(s) restant(s))`);
+    }
+  }
   if (!context.upsellShown) {
     context.upsellShown = true;
     postLines.push(
@@ -1387,6 +1715,29 @@ export async function deliverPaidDocument(transaction: WTransaction): Promise<vo
     ]),
   );
 
+  return { messages, context };
+}
+
+/**
+ * Livre le document payé : PDF en pièce jointe, règlement de la
+ * commission du parrain, message post-livraison + proposition
+ * d'affiliation (UNE seule fois par utilisateur).
+ */
+export async function deliverPaidDocument(transaction: WTransaction): Promise<void> {
+  const tx = await db.wTransaction.findUnique({
+    where: { id: transaction.id },
+    include: { document: true, user: true },
+  });
+  if (!tx || tx.status !== "paid") return;
+
+  const settings = await getWhatsAppSettings();
+  const state = await db.wConversationState.findUnique({ where: { userId: tx.userId } });
+  const context = state ? readContext(state.context) : {};
+  const { messages, context: updatedContext } = await buildDeliveryMessages(tx, settings, context);
+
+  // Commission du parrain, réglée à cet instant exact (idempotent).
+  await settleCommission(tx);
+
   await sendToWhatsApp(tx.user.whatsappNumber, messages);
   await journalOutgoing(
     tx.userId,
@@ -1397,8 +1748,8 @@ export async function deliverPaidDocument(transaction: WTransaction): Promise<vo
   await db.wConversationState
     .upsert({
       where: { userId: tx.userId },
-      create: { userId: tx.userId, step: "welcome", context: context as unknown as Prisma.InputJsonValue },
-      update: { step: "welcome", context: context as unknown as Prisma.InputJsonValue },
+      create: { userId: tx.userId, step: "welcome", context: updatedContext as unknown as Prisma.InputJsonValue },
+      update: { step: "welcome", context: updatedContext as unknown as Prisma.InputJsonValue },
     })
     .catch(() => undefined);
 }
@@ -1566,6 +1917,15 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
   if (flat === "retirer" || flat === "retrait" || action === BUTTONS.payoutRequest) {
     return { step, context, messages: await payoutMessages(user, settings) };
   }
+  // Commande « abonnement » / « forfait » : statut du forfait actif, ou
+  // menu des offres si aucun forfait n'est actif (même message que le step).
+  if (flat === "abonnement" || flat === "abonnements" || flat === "forfait") {
+    const subscription = await getActiveSubscription(user.id);
+    if (subscription !== null) {
+      return { step, context, messages: subscriptionStatusMessages(subscription) };
+    }
+    return { step: "offers", context, messages: offersMessages(settings) };
+  }
   if (flat.startsWith("supprimer mes donnees") || flat === "suppression") {
     return { step: "gdpr_confirm", context, messages: [buttonsMessage(GDPR_REQUEST_MESSAGE, [{ id: BUTTONS.gdprConfirm, label: "✅ Confirmer" }, { id: BUTTONS.gdprCancel, label: "❌ Annuler" }])] };
   }
@@ -1582,27 +1942,53 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
   if (step === "welcome") {
     if (action === BUTTONS.menuCv || /(^|\s)cv(\s|$)|curriculum/.test(flat)) {
       context.docType = "cv";
-      return { step: "cv_template", context, messages: templateGalleryMessages("cv") };
+      return { step: "cv_template", context, messages: await templateGalleryMessages("cv") };
     }
     if (action === BUTTONS.menuLetter || flat.includes("lettre") || flat.includes("motivation")) {
       context.docType = "lettre";
-      return { step: "lt_template", context, messages: templateGalleryMessages("lettre") };
+      return { step: "lt_template", context, messages: await templateGalleryMessages("lettre") };
     }
     if (action === BUTTONS.menuDemande || flat.includes("demande")) {
       context.docType = "demande";
-      return { step: "de_template", context, messages: templateGalleryMessages("demande") };
+      return { step: "de_template", context, messages: await templateGalleryMessages("demande") };
+    }
+    if (action === BUTTONS.menuOffers || flat.includes("offre") || flat.includes("tarif") || flat.includes("prix")) {
+      return { step: "offers", context, messages: offersMessages(settings) };
     }
     return { step: "welcome", context, messages: welcomeMessages(settings) };
   }
 
+  // ---- Offres tarifaires (pack 2 documents / forfait mensuel) ----
+  if (step === "offers") {
+    if (action === BUTTONS.buyPack) {
+      return { step: "offers", context, messages: await startOfferPayment(user, context, settings, "pack") };
+    }
+    if (action === BUTTONS.buySub) {
+      return { step: "offers", context, messages: await startOfferPayment(user, context, settings, "subscription") };
+    }
+    // « menu » / bouton Menu → accueil (commandes globales) ; sinon re-affichage.
+    return { step: "offers", context, messages: offersMessages(settings) };
+  }
+
   // ---- Parcours CV ----
   if (step === "cv_template") {
+    // (1) Nouveau choix (action tpl_*, ids historiques, texte flou) →
+    //     remplace et RE-PRÉVISUALISE (on reste dans le même step).
     const choice = resolveTemplateChoice("cv", message);
     if (choice !== undefined) {
       context.template = choice;
+      return { step: "cv_template", context, messages: await templateConfirmMessages("cv", choice) };
+    }
+    // (2) Confirmation (bouton tpl_confirm ou texte libre) → étape suivante.
+    if ((action === BUTTONS.templateConfirm || isTemplateConfirmText(flat)) && context.template !== undefined) {
       return { step: "cv_mode", context, messages: [cvModeButtons()] };
     }
-    return { step: "cv_template", context, messages: templateGalleryMessages("cv") };
+    // (3)+(4) Changement explicite (tpl_change / « changer », « autre »…)
+    //     ou entrée non reconnue → galerie complète (avec aperçus).
+    if (action === BUTTONS.templateChange || isTemplateChangeText(flat)) {
+      return { step: "cv_template", context, messages: await templateGalleryMessages("cv") };
+    }
+    return { step: "cv_template", context, messages: await templateGalleryMessages("cv") };
   }
 
   if (step === "cv_mode" || step === "cv_identity") {
@@ -1814,12 +2200,21 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
 
   // ---- Parcours lettre ----
   if (step === "lt_template") {
+    // (1) Nouveau choix → aperçu visuel + confirmation (même step).
     const choice = resolveTemplateChoice("lettre", message);
     if (choice !== undefined) {
       context.letter = { ...context.letter, template: choice };
+      return { step: "lt_template", context, messages: await templateConfirmMessages("lettre", choice) };
+    }
+    // (2) Confirmation → poste/entreprise.
+    if ((action === BUTTONS.templateConfirm || isTemplateConfirmText(flat)) && context.letter?.template !== undefined) {
       return { step: "lt_job", context, messages: [textMessage(LT_JOB_PROMPT)] };
     }
-    return { step: "lt_template", context, messages: templateGalleryMessages("lettre") };
+    // (3) Changement explicite → galerie complète ; (4) sinon idem.
+    if (action === BUTTONS.templateChange || isTemplateChangeText(flat)) {
+      return { step: "lt_template", context, messages: await templateGalleryMessages("lettre") };
+    }
+    return { step: "lt_template", context, messages: await templateGalleryMessages("lettre") };
   }
 
   if (step === "lt_job") {
@@ -1912,12 +2307,21 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
 
   // ---- Parcours demande d'emploi ----
   if (step === "de_template") {
+    // (1) Nouveau choix → aperçu visuel + confirmation (même step).
     const choice = resolveTemplateChoice("demande", message);
     if (choice !== undefined) {
       context.template = choice;
+      return { step: "de_template", context, messages: await templateConfirmMessages("demande", choice) };
+    }
+    // (2) Confirmation → poste/entreprise/destinataire.
+    if ((action === BUTTONS.templateConfirm || isTemplateConfirmText(flat)) && context.template !== undefined) {
       return { step: "de_job", context, messages: [textMessage(DE_JOB_PROMPT)] };
     }
-    return { step: "de_template", context, messages: templateGalleryMessages("demande") };
+    // (3) Changement explicite → galerie complète ; (4) sinon idem.
+    if (action === BUTTONS.templateChange || isTemplateChangeText(flat)) {
+      return { step: "de_template", context, messages: await templateGalleryMessages("demande") };
+    }
+    return { step: "de_template", context, messages: await templateGalleryMessages("demande") };
   }
 
   if (step === "de_job") {

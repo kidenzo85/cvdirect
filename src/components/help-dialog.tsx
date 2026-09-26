@@ -1,10 +1,10 @@
 'use client'
 
 // ============================================================
-// CVDirect — Guide « Comment ça marche » (4 étapes)
+// CVDirect — Guide « Comment ça marche » (5 étapes)
 // ============================================================
 
-import { FileDown, MessageCircle, PenLine, Sparkles } from "lucide-react";
+import { Bot, FileDown, Gift, MessageCircle, PenLine, Sparkles } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -39,6 +39,18 @@ const GUIDE_STEPS = [
     description:
       "Onglet Partage : numéro et message pré-rédigé, QR code pour ouvrir sur mobile, puis joignez le PDF téléchargé dans la conversation.",
   },
+  {
+    icon: Bot,
+    title: "Ou tout faire via le bot WhatsApp",
+    description:
+      "Onglet « Bot WhatsApp » : 24 modèles de CV avec aperçus visuels, lettre et demande d'emploi — remplissage guidé ou par photo de votre CV.",
+  },
+  {
+    icon: Gift,
+    title: "Packs et forfaits",
+    description:
+      "Payez à l'unité, prenez le pack 2 documents (le 2ᵉ offert) ou le forfait mensuel — 5 documents sur 30 jours. Demandez « offres » au bot.",
+  },
 ];
 
 export function HelpDialog() {
@@ -51,7 +63,7 @@ export function HelpDialog() {
         <DialogHeader>
           <DialogTitle>Comment ça marche</DialogTitle>
           <DialogDescription>
-            Quatre étapes pour créer et envoyer vos documents de candidature.
+            Cinq étapes pour créer et envoyer vos documents de candidature.
           </DialogDescription>
         </DialogHeader>
 
