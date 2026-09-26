@@ -1248,3 +1248,17 @@ Stage Summary:
   ciblés (aucun reformatage), dev.log propre.
 - Aucun problème restant identifié sur les 2 correctifs ; l'extraction VLM peut varier
   légèrement d'un run à l'autre (non-déterminisme LLM, hors périmètre).
+
+---
+Task ID: 18
+Agent: Orchestrateur (finalisation)
+Task: Clôture session — intégration Zernio réelle + sandbox + GitHub + guide utilisateur
+
+Work Log:
+- Vérifié l'état final : adaptateur Zernio aligné sur l'API réelle (inbox conversations, sandbox +12029087457, webhooks signés X-Zernio-Signature, médias authentifiés), routes /api/whatsapp/zernio/{status,sandbox,webhook}, panneau sandbox frontend, correctifs QA poussés.
+- Santé finale : lint 0 erreur, GET / 200, status Zernio ok:true.
+
+Stage Summary:
+- Parcours WhatsApp testable à 100% : simulateur intégré (même moteur) + sandbox réel Zernio (activation téléphone → webhook public → discussion réelle).
+- GitHub : https://github.com/kidenzo85/cvdirect (privé), CI Lint verte, .env jamais commité, protection branche bloquée par plan Free (compensée par CI sur PR+push ; activer via Pro ou repo public).
+- Actions utilisateur restantes : révoquer le token GitHub partagé en chat ; activer son numéro dans le panneau sandbox ; enregistrer le webhook depuis l'onglet Preview « Open in New Tab ».
