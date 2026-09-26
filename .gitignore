@@ -1,0 +1,37 @@
+# Dépendances
+node_modules/
+mini-services/**/node_modules/
+
+# Build
+.next/
+out/
+build/
+*.tsbuildinfo
+next-env.d.ts
+
+# Environnement & secrets — JAMAIS committer
+.env
+.env.local
+.env.*.local
+
+# Base de données locale (données runtime)
+db/*.db
+db/*.db-journal
+
+# Logs
+dev.log
+server.log
+*.log
+*.pid
+
+# Artefacts outils / sessions agents
+tool-results/
+agent-ctx/
+upload/
+.aider*
+.claude*
+skills/
+
+# Système
+.DS_Store
+Thumbs.db

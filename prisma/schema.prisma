@@ -1,0 +1,247 @@
+// ============================================================
+// CVDirect — Schéma de base de données (SQLite)
+// Voir /home/z/my-project/worklog.md — règles anti-régression.
+// POLITIQUE : évolutions ADDITIVES uniquement. Ne jamais renommer
+// ni supprimer un champ existant ; ajouter des champs avec défauts.
+// Les listes sont sérialisées en Json (aucun type primitif liste).
+// ============================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ------------------------------------------------------------
+// Curriculum Vitae — document structuré complet
+// ------------------------------------------------------------
+model CvDocument {
+  id String @id @default(cuid())
+
+  // Identité & coordonnées
+  fullName    String @default("")
+  jobTitle    String @default("")
+  email       String @default("")
+  phone       String @default("")
+  address     String @default("")
+  city        String @default("")
+  postalCode  String @default("")
+  country     String @default("")
+  website     String @default("")
+  linkedin    String @default("")
+
+  // Contenu rédactionnel
+  summary String @default("")
+
+  // Listes structurées (Json)
+  experiences    Json @default("[]")
+  education      Json @default("[]")
+  skills         Json @default("[]")
+  languages      Json @default("[]")
+  interests      Json @default("[]")
+  certifications Json @default("[]")
+
+  // Mise en forme : template + couleur d'accent
+  template    String @default("moderne")
+  accentColor String @default("emerald")
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+// ------------------------------------------------------------
+// Lettre de motivation — document structuré complet
+// ------------------------------------------------------------
+model LetterDocument {
+  id String @id @default(cuid())
+
+  // Expéditeur
+  senderName    String @default("")
+  senderAddress String @default("")
+  senderEmail   String @default("")
+  senderPhone   String @default("")
+
+  // Destinataire
+  recipientName    String @default("")
+  recipientCompany String @default("")
+  recipientAddress String @default("")
+
+  // Contexte de candidature
+  jobTitle  String @default("")
+  company   String @default("")
+  subject   String @default("")
+  tone      String @default("professionnel")
+  city      String @default("")
+
+  // Corps de la lettre
+  salutation String @default("")
+  body       String @default("")
+  closing    String @default("")
+  signature  String @default("")
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+// ------------------------------------------------------------
+// PHASE 2 — Produit WhatsApp conversationnel (cahier des charges)
+// Tables du §6, adaptées SQLite (listes en Json). ADDITIF : les
+// modèles CvDocument/LetterDocument ci-dessus sont intacts.
+// ------------------------------------------------------------
+
+/// Utilisateur WhatsApp (1 compte = 1 numéro vérifié, anti-fraude §4)
+model WUser {
+  id             String        @id @default(cuid())
+  whatsappNumber String        @unique
+  name           String        @default("")
+  /// Code d'affiliation personnel, ex : CV-JEAN23 (lien wa.me)
+  referralCode   String        @unique
+  /// Parrain permanent (qui a apporté cet utilisateur)
+  referredById   String?
+  referredBy     WUser?        @relation("UserReferrals", fields: [referredById], references: [id])
+  referrals      WUser[]       @relation("UserReferrals")
+  /// Lignes WReferral où cet utilisateur est le parrain
+  referralRecords WReferral[]  @relation("ReferralReferrer")
+  /// Ligne WReferral où cet utilisateur est le filleul (unique)
+  referralOf     WReferral?   @relation("ReferralReferred")
+  state          WConversationState?
+  documents      WDocument[]
+  transactions   WTransaction[]
+  commissions    WCommission[]
+  payouts        WPayoutRequest[]
+  messages       WMessage[]
+  magicLink      WMagicLink?
+  /// Conversation Zernio (inbox) pour répondre directement dans le fil
+  zernioConversationId String        @default("")
+  createdAt      DateTime      @default(now())
+}
+
+/// State machine conversationnelle PERSISTÉE (§5 : functions stateless)
+model WConversationState {
+  id        String   @id @default(cuid())
+  userId    String   @unique
+  user      WUser    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// Étape courante du parcours (welcome, cv_template, cv_identity…)
+  step      String   @default("welcome")
+  /// Données partielles du parcours en cours (Json libre, fourni par le code)
+  context   Json
+  updatedAt DateTime @updatedAt
+}
+
+/// Document généré via WhatsApp (CV ou lettre)
+model WDocument {
+  id             String        @id @default(cuid())
+  userId         String
+  user           WUser         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// "cv" | "lettre"
+  type           String
+  /// Template PDF : sobre | moderne | creatif (CV), standard (lettre)
+  template       String        @default("sobre")
+  /// draft → preview → awaiting_payment → paid
+  status         String        @default("draft")
+  /// Document structuré complet (mêmes formes que CvData/LetterData, fourni par le code)
+  structuredData Json
+  /// PDF final (base64) — purgé après rétention (30 j par défaut)
+  pdfBase64      String        @default("")
+  /// Aperçu basse résolution PNG (base64) — anti-coût §8
+  previewBase64  String        @default("")
+  /// Photo de profil envoyée dans la discussion (base64) — Task 15+17
+  photoBase64    String?
+  priceAmount    Int           @default(0)
+  currency       String        @default("XAF")
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+  transactions   WTransaction[]
+}
+
+/// Transaction My-CoolPay (idempotence : providerUuid unique)
+model WTransaction {
+  id           String       @id @default(cuid())
+  userId       String
+  user         WUser        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  documentId   String?
+  document     WDocument?   @relation(fields: [documentId], references: [id], onDelete: SetNull)
+  amount       Int
+  currency     String       @default("XAF")
+  /// pending | paid | failed | refunded
+  status       String       @default("pending")
+  provider     String       @default("mycoolpay")
+  /// UUID côté My-CoolPay — dédoublonne les webhooks renvoyés (§5)
+  providerUuid String       @unique
+  paidAt       DateTime?
+  createdAt    DateTime     @default(now())
+  commission   WCommission?
+}
+
+/// Attribution de parrainage avec fenêtre d'expiration (60 j paramétrable)
+model WReferral {
+  id                 String   @id @default(cuid())
+  referrerId         String
+  referrer           WUser    @relation("ReferralReferrer", fields: [referrerId], references: [id], onDelete: Cascade)
+  referredId         String   @unique
+  referred           WUser    @relation("ReferralReferred", fields: [referredId], references: [id], onDelete: Cascade)
+  attributionExpiresAt DateTime
+  createdAt          DateTime @default(now())
+}
+
+/// Commission d'affiliation (unique par transaction, annulée si remboursement)
+model WCommission {
+  id            String       @id @default(cuid())
+  referrerId    String
+  referrer      WUser        @relation(fields: [referrerId], references: [id], onDelete: Cascade)
+  transactionId String       @unique
+  transaction   WTransaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  amount        Int
+  currency      String       @default("XAF")
+  /// due | paid | cancelled
+  status        String       @default("due")
+  paidAt        DateTime?
+  createdAt     DateTime     @default(now())
+}
+
+/// Demande de retrait de commissions (API Payout My-CoolPay)
+model WPayoutRequest {
+  id        String    @id @default(cuid())
+  userId    String
+  user      WUser     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  amount    Int
+  currency  String    @default("XAF")
+  /// requested | processing | paid | rejected
+  status    String    @default("requested")
+  note      String    @default("")
+  createdAt DateTime  @default(now())
+  paidAt    DateTime?
+}
+
+/// Journal des messages (idempotence entrante via messageKey unique)
+model WMessage {
+  id         String   @id @default(cuid())
+  userId     String
+  user       WUser    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// Clé unique du message (id Zernio côté in, uuid côté out)
+  messageKey String   @unique
+  direction  String
+  /// text | buttons | list | image | document | payment | dashboard
+  kind       String   @default("text")
+  body       Json
+  createdAt  DateTime @default(now())
+}
+
+/// Lien magique du tableau de bord affilié (pas de mot de passe, §4)
+model WMagicLink {
+  id        String   @id @default(cuid())
+  token     String   @unique
+  userId    String   @unique
+  user      WUser    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+}
+
+/// Paramètres métier en base (JAMAIS en dur — §4 : fenêtre, taux, seuil)
+model WSetting {
+  key   String @id
+  value Json
+}
