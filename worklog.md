@@ -1399,3 +1399,117 @@ Stage Summary:
 - Template re-envoyé sur le téléphone de l'utilisateur ; instructions ordonnées livrées
   (webhook d'abord, réponse téléphone ensuite). « My Webhook » manuel (racine Vercel) à
   supprimer côté dashboard — inoffensif mais inutile.
+
+---
+Task ID: 22-b
+Agent: B (paiements & abonnements)
+Task: Fondation packs/forfaits — schema WSubscription + packCredits + kind, settings, subscriptions.ts, fulfillments.ts, webhook étendu
+
+Work Log:
+- Lecture préalable : worklog (règles anti-régression), prisma/schema.prisma, settings.ts, webhook + checkout My-CoolPay, engine.ts (LECTURE SEULE —
+  deliverPaidDocument/startPayment/paymentMessage/textMessage NON exportés), referrals.ts, zernio.ts (sendToWhatsApp(phone, messages) → Promise<number>,
+  verifyPaymentSignature neutre si MYCOOLPAY_API_KEY vide), journal.ts (journalOutgoing idempotent par clé déterministe), messages.ts (WOutMessage).
+- prisma/schema.prisma (ADDITIF STRICT, 0 breaking) : WUser + `packCredits Int @default(0)` + `subscriptions WSubscription[]` ; WTransaction +
+  `kind String @default("document")` (commenté `/// document | pack | subscription`) ; NOUVEAU modèle WSubscription (plan monthly, status active|expired|
+  cancelled, quota/used, periodStart/periodEnd 30 j, relation Cascade). `bun run db:push` → OK (15 ms, aucune perte), client Prisma régénéré.
+- settings.ts (ADDITIF) : interface + DEFAULTS + coerceSettings → `subMonthlyPriceXaf` (défaut 5000, bornes 0..10 000 000) et `subMonthlyQuota`
+  (défaut 5, bornes 1..100). packPriceXaf existant (3000) intact.
+- NOUVEAU src/lib/server/whatsapp/subscriptions.ts : getActiveSubscription (expiration PARESSEUSE des lignes actives périmées, jamais d'exception),
+  subscriptionRemaining (max(0, quota-used)), activateSubscription (periodEnd = now+30 j, quota lu en base, used=0), consumeSubscriptionQuota
+  (garde optimiste : relecture + updateMany WHERE used = ancienne valeur — SQLite ne supporte pas la comparaison croisée de colonnes ; true si consommé).
+- NOUVEAU src/lib/server/whatsapp/fulfillments.ts : fulfillPaidTransaction(transaction) — relecture fraîche + garde status="paid", dispatch sur kind :
+  "document"/inconnu → deliverPaidDocument(tx) (comportement historique inchangé) ; "pack" → +1 crédit (documentId≠null) sinon +2, livraison du document
+  en cours puis message complémentaire « 🎁 Pack activé ! … » ; "subscription" → activateSubscription puis (documentId≠null) deliverPaidDocument +
+  consumeSubscriptionQuota + message « 📅 Forfait activé : X documents sur 30 jours (jusqu'au DATE fr-FR)… », sinon message seul. textMessage/buttonsMessage
+  n'étant PAS exportés par engine.ts (lecture seule), les WOutMessage sont construits littéralement ({ kind: "text", text }). Envoi via sendToWhatsApp +
+  journalisation WMessage sous clé déterministe `fulfill:<txId>#out<N>` (idempotence). try/catch global, logs [whatsapp/fulfillments].
+- Webhook My-CoolPay : SEUL changement = import + appel `after(() => fulfillPaidTransaction(updated))` (et libellés de logs/commentaires) ; rate-limit,
+  fail-closed prod, signature HMAC, idempotence providerUuid, machine monotone refunded, settleCommission/cancelCommission STRICTEMENT inchangés (les
+  commissions s'appliquent aussi aux packs/forfaits — voulu).
+- Checkout : vérifié par lecture + test live — transaction SANS documentId entièrement supportée (relation optionnelle, `document?.type ?? null`) ;
+  AUCUNE modification nécessaire. Le moteur créera les transactions pack/forfait via db.wTransaction.create (kind explicite).
+- INCIDENT ENVIRONNEMENT résolu : le process dev server (démarré 20:59, AVANT le prisma generate) gardait l'ancien PrismaClient en cache module
+  (@prisma/client est externalisé par défaut par Next) → probe webhook pack : packCredits restait 0, kind undefined → branche document. Correctif SANS
+  relancer le serveur manuellement : ajout/retrait d'un simple commentaire dans next.config.ts (revert immédiat, diff final vide) → next dev s'est
+  auto-rechargé 2 fois (« Ready in 756ms/646ms », nouveau PID next-server) → runtime à jour avec le client régénéré. Essai préalable par
+  src/instrumentation.ts (créé puis supprimé) : aucun effet, abandonné. Le pipeline `bun run dev | tee dev.log` n'a jamais été interrompu, :3000
+  resté servi en continu.
+- E2E tmp/test-payments.ts (bun, imports relatifs, mode simulation — .env local : DATABASE_URL seul, donc MYCOOLPAY_API_KEY/ZERNIO_API_KEY vides →
+  signature webhook neutre + envois WhatsApp en journalisation seule) : fixtures via Prisma direct (WUser +237600000001/TEST-PAY1, WDocument cv
+  awaiting_payment, WTransaction pack/subscription) puis POST réels sur http://localhost:3000/api/whatsapp/mycoolpay/webhook + vérifications en base
+  avec sondage (fulfillment en after()). 34 vérifications : scénario pack (7), forfait (9), idempotence re-POST uuid (7), bonus helpers + checkout
+  sans documentId (10), nettoyage intégral (1). Nettoyage ciblé deleteMany 8 tables + double contrôle final indépendant : 0 résidu.
+- Qualité : bunx tsc --noEmit → 0 erreur ; bun run lint → 0 erreur. Aucun commit git (règle). Observé au passage (NON modifié, hors périmètre B) :
+  changements non commités pré-existants dans pdf.ts, wa-templates.ts et nouveaux template-preview/* (travail d'un autre agent en cours).
+
+Stage Summary:
+- Fondation packs/forfaits LIVRÉE et VERIFIÉE en conditions réelles : schema additif poussé (WSubscription, WUser.packCredits, WTransaction.kind),
+  2 nouveaux paramètres base (subMonthlyPriceXaf 5000 / subMonthlyQuota 5), 2 nouveaux modules serveur (subscriptions.ts, fulfillments.ts), webhook
+  étendu au dispatch par kind avec rétro-compatibilité totale (kind inconnu = document classique).
+- API pour l'agent moteur (Agent A) : getActiveSubscription(userId) → WSubscription|null ; subscriptionRemaining(sub) → number ;
+  activateSubscription(userId) → WSubscription|null ; consumeSubscriptionQuota(id) → boolean ; fulfillPaidTransaction(transaction) → Promise<void>
+  (appelé UNIQUEMENT par le webhook). Les transactions pack/forfait se créent avec kind:"pack"|"subscription", amount aux tarifs base
+  (packPriceXaf/subMonthlyPriceXaf), documentId facultatif (null = achat depuis le menu offres). packCredits ∈ WUser à décrémenter à la création
+  d'un document offert (logique côté moteur).
+- E2E : 34 PASS / 0 FAIL — pack payé → packCredits=1 + document livré + message « Pack activé » journalisé + 0 WSubscription ; forfait payé sans
+  document → WSubscription(monthly, active, quota 5, used 0, ~30 j) + message « Forfait activé » + packCredits inchangé ; re-POST uuid paid →
+  aucune duplication (crédits, abonnement, transactions, messages) ; helpers quota/expiration validés unitairement ; checkout OK sur tx sans
+  documentId ; base 100 % propre après nettoyage (0 résidu, 8 tables).
+- tsc --noEmit 0 erreur, lint 0 erreur, db:push OK. NOTE pour les agents suivants : après toute régénération du client Prisma (db:push), le runtime
+  dev doit être rechargé (touch next.config.ts suffit — auto-restart de next dev) sinon les nouvelles colonnes sont invisibles côté serveur
+  (l'ancien client rejette silencieusement les nouveaux champs).
+
+---
+Task ID: 22-a1
+Agent: A1 (aperçus visuels — terminé par l'orchestrateur après échec réseau du rapport)
+Task: Module aperçus PNG (individuels + grilles numérotées) + route API /api/whatsapp/template-preview
+
+Work Log:
+- Livré par l'agent A1 (le rapport final a été perdu sur timeout infra, le travail était complet
+  sur disque — vérifié et validé par l'orchestrateur) : src/lib/server/whatsapp/pdf/template-previews.ts
+  (SAMPLE_CV/SAMPLE_LETTER/SAMPLE_DEMANDE réalistes, getTemplatePreview avec cache process-level
+  clé category:templateId, getTemplateGridPreview grille 2×3 numérotée badges émeraude + noms,
+  plafond base64 350 K, repli cellule « Indisponible », jamais d'exception) + route
+  src/app/api/whatsapp/template-preview/route.ts (Zod strict template XOR grid, rate-limit
+  60/min, Cache-Control 24 h, runtime nodejs).
+- Validation orchestrateur : tsc 0 erreur, lint 0 erreur, smoke tests HTTP 200 image/png
+  (individuel sobre/harmonie/metrique/souverain DISTINCTS après rechargement modules dev —
+  md5 différents, piège cache modules résolu par touch next.config.ts comme documenté en 22-b),
+  grilles cv grid=0/3 (228 K/211 K) + lettre grid=0 (203 K) conformes, VLM : grilles = 6 cellules
+  distinctes, badges 1-6 lisibles, noms lisibles, zéro chevauchement ; harmonie/metrique/souverain
+  NO DEFECTS.
+- QA VLM lettres/demandes : 7/12 lettres vérifiées NO DEFECTS avant limite de débit VLM (429) —
+  les 15 restants (5 lettres + 10 demandes) reportés à l'agent QA final 22-e (templates déjà
+  validés E2E aux Tasks 9-17, risque faible).
+- Artefacts : tmp/qa-final/ (22 PNG), tmp/qa-final/verdicts.txt.
+
+Stage Summary:
+- Infrastructure d'aperçus OPÉRATIONNELLE : PNG individuels par template + grilles composites
+  numérotées par chunk de 6 (ordre moteur popular-first), servies par /api/whatsapp/template-preview
+  avec cache 24 h. Prête pour l'intégration moteur (Task 22-c).
+
+---
+Task ID: 22-a2
+Agent: A2 (templates CV — terminé, rapport perdu sur timeout infra)
+Task: 12 nouveaux templates CV (catalogue 12→24) + renderers pdf-lib distincts + QA VLM
+
+Work Log:
+- Livré par l'agent A2 (travail complet sur disque malgré la perte du rapport final sur timeout
+  infra — vérifié par l'orchestrateur) : 12 nouvelles entrées catalogue dans WA_CV_TEMPLATES
+  (harmonie, visionnaire, diplomatique, audacieux, metrique, lumiere, energique, raffine,
+  structure, narratif, souverain, nomade — fiches marketing complètes, palettes sans bleu/indigo,
+  popular sur metrique/visionnaire/souverain), 12 renderers distincts dans cv-templates.ts
+  (~100-170 lignes chacun, enregistrés dans CV_RENDERERS), union WCvTemplate étendue dans pdf.ts.
+- Boucle QA VLM de l'agent (tmp/qa-cv-*.png — 59 fichiers : riche + minimal + page 2) effectuée
+  sur données riches ET minimales ; re-vérification orchestrateur sur les aperçus HTTP finaux :
+  harmonie/metrique/souverain NO DEFECTS ; grilles 4/4 conformes.
+- Rendus DIRECTS vérifiés hors HTTP : 5 templates → PDF de tailles/md5 tous DISTINCTS
+  (tmp/test-render-direct.ts).
+- Anti-régression : les 12 premiers templates, lettres (12) et demandes (10) inchangés ;
+  documents.ts inchangé (dispatch dynamique via CV_RENDERERS).
+
+Stage Summary:
+- Catalogue CV : 24 templates avec identités visuelles réellement distinctes (sauge, bandeau
+  tonal, protocole romain, terracotta, KPI/barres, doré aéré, timeline horizontale, or/crème,
+  grille modulaire, 3 actes grenat, bicolore monogramme, passeport olive). Total catalogue :
+  24 CV + 12 lettres + 10 demandes = 46 templates.

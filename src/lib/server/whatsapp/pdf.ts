@@ -16,7 +16,7 @@ import { drawCircularPhoto, embedProfilePhoto } from "./pdf/photo";
 
 /**
  * Templates PDF du canal WhatsApp (≠ templates du frontend web).
- * 12 CV + 12 lettres + 10 demandes — voir src/lib/wa-templates.ts.
+ * 24 CV + 12 lettres + 10 demandes — voir src/lib/wa-templates.ts.
  */
 export type WCvTemplate =
   | "sobre"
@@ -30,7 +30,19 @@ export type WCvTemplate =
   | "dynamique"
   | "compact"
   | "premium"
-  | "academique";
+  | "academique"
+  | "harmonie"
+  | "visionnaire"
+  | "diplomatique"
+  | "audacieux"
+  | "metrique"
+  | "lumiere"
+  | "energique"
+  | "raffine"
+  | "structure"
+  | "narratif"
+  | "souverain"
+  | "nomade";
 
 export type WLetterTemplate =
   | "standard"

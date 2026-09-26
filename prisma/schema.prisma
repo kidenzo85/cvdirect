@@ -116,6 +116,10 @@ model WUser {
   magicLink      WMagicLink?
   /// Conversation Zernio (inbox) pour répondre directement dans le fil
   zernioConversationId String        @default("")
+  /// Documents offerts (crédités à l'achat d'un pack, consommés à la création)
+  packCredits        Int            @default(0)
+  /// Forfaits mensuels achetés (quota de documents sur 30 jours)
+  subscriptions      WSubscription[]
   createdAt      DateTime      @default(now())
 }
 
@@ -168,6 +172,8 @@ model WTransaction {
   currency     String       @default("XAF")
   /// pending | paid | failed | refunded
   status       String       @default("pending")
+  /// document | pack | subscription
+  kind         String       @default("document")
   provider     String       @default("mycoolpay")
   /// UUID côté My-CoolPay — dédoublonne les webhooks renvoyés (§5)
   providerUuid String       @unique
@@ -238,6 +244,25 @@ model WMagicLink {
   user      WUser    @relation(fields: [userId], references: [id], onDelete: Cascade)
   expiresAt DateTime
   createdAt DateTime @default(now())
+}
+
+/// Forfait mensuel acheté (quota de documents sur 30 jours, sans reconduction)
+model WSubscription {
+  id          String   @id @default(cuid())
+  userId      String
+  user        WUser    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// Identifiant du forfait (actuellement : "monthly")
+  plan        String   @default("monthly")
+  /// active | expired | cancelled
+  status      String   @default("active")
+  /// Nombre total de documents couverts sur la période
+  quota       Int      @default(5)
+  /// Documents déjà consommés sur la période
+  used        Int      @default(0)
+  periodStart DateTime @default(now())
+  periodEnd   DateTime
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
 }
 
 /// Paramètres métier en base (JAMAIS en dur — §4 : fenêtre, taux, seuil)

@@ -25,6 +25,10 @@ export interface WhatsAppSettings {
   demandePriceXaf: number;
   /** Prix du pack CV + lettre en XAF */
   packPriceXaf: number;
+  /** Prix du forfait mensuel (quota de documents sur 30 jours) en XAF */
+  subMonthlyPriceXaf: number;
+  /** Nombre de documents couverts par le forfait mensuel */
+  subMonthlyQuota: number;
   /** Jours de rétention des PDF générés avant purge (défaut : 30) */
   pdfRetentionDays: number;
   /** Devise d'affichage */
@@ -39,6 +43,8 @@ const DEFAULTS: WhatsAppSettings = {
   letterPriceXaf: 1500,
   demandePriceXaf: 1000,
   packPriceXaf: 3000,
+  subMonthlyPriceXaf: 5000,
+  subMonthlyQuota: 5,
   pdfRetentionDays: 30,
   currency: "XAF",
 };
@@ -61,6 +67,8 @@ function coerceSettings(raw: unknown): WhatsAppSettings {
     letterPriceXaf: Math.round(num(value.letterPriceXaf, DEFAULTS.letterPriceXaf, 0, 10_000_000)),
     demandePriceXaf: Math.round(num(value.demandePriceXaf, DEFAULTS.demandePriceXaf, 0, 10_000_000)),
     packPriceXaf: Math.round(num(value.packPriceXaf, DEFAULTS.packPriceXaf, 0, 10_000_000)),
+    subMonthlyPriceXaf: Math.round(num(value.subMonthlyPriceXaf, DEFAULTS.subMonthlyPriceXaf, 0, 10_000_000)),
+    subMonthlyQuota: Math.round(num(value.subMonthlyQuota, DEFAULTS.subMonthlyQuota, 1, 100)),
     pdfRetentionDays: Math.round(num(value.pdfRetentionDays, DEFAULTS.pdfRetentionDays, 1, 3650)),
     currency: typeof value.currency === "string" && value.currency.trim() !== "" ? value.currency.trim().slice(0, 8) : DEFAULTS.currency,
   };

@@ -5,7 +5,8 @@
 // Signature HMAC-SHA256 hex du raw body (header X-Signature)
 // vérifiée si MYCOOLPAY_API_KEY est défini.
 // paid   → transaction paid + paidAt, commission réglée À CET
-//          INSTANT exact, puis livraison (PDF + messages) en after().
+//          INSTANT exact, puis exécution (PDF + messages, packs,
+//          forfaits) en after() via fulfillPaidTransaction.
 // refunded → commission annulée.
 // ============================================================
 
@@ -13,7 +14,7 @@ import { after } from "next/server";
 import { db } from "@/lib/server/db";
 import { formatZodError, getClientIp, jsonError, jsonOk } from "@/lib/server/http";
 import { consumeRateLimit } from "@/lib/server/rate-limit";
-import { deliverPaidDocument } from "@/lib/server/whatsapp/engine";
+import { fulfillPaidTransaction } from "@/lib/server/whatsapp/fulfillments";
 import { cancelCommission, settleCommission } from "@/lib/server/whatsapp/referrals";
 import { verifyPaymentSignature } from "@/lib/server/whatsapp/zernio";
 import { readRawBody } from "@/lib/server/whatsapp/request";
@@ -97,12 +98,12 @@ export async function POST(request: Request): Promise<Response> {
     // Commission du parrain réglée à CET instant exact (§3.5).
     await settleCommission(updated);
 
-    // Livraison (PDF + messages + upsell) en tâche différée.
+    // Exécution (PDF + messages + upsell, packs, forfaits) en tâche différée.
     after(async () => {
       try {
-        await deliverPaidDocument(updated);
+        await fulfillPaidTransaction(updated);
       } catch (error) {
-        console.error("[mycoolpay/webhook] livraison échouée :", error);
+        console.error("[mycoolpay/webhook] exécution post-paiement échouée :", error);
       }
     });
     return jsonOk({});
