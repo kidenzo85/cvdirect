@@ -1339,3 +1339,63 @@ Stage Summary:
 - Simulateur : l'erreur était TRANSITOIRE (restart serveur pendant la restauration .env), flux
   revalidé 100 % OK ; correctif UX livré — bouton « Réessayer la connexion » dans l'alerte
   hors-ligne, testé E2E avec blocage/déblocage réseau réel.
+
+---
+Task ID: 21
+Agent: Orchestrateur (diagnostic sandbox inactive)
+Task: « La sandbox ne réagit pas » — diagnostic complet depuis la capture WhatsApp Web de l'utilisateur + remise en état du parcours de test
+
+Work Log:
+- Capture récupérée (WeTransfer → tmp/zernio1.png, 256 Ko) et analysée VLM ×2 : conversation
+  WhatsApp Web avec +1 202 908 7457 — template Zernio reçu 20:27, réponses utilisateur « Reply
+  and verify » / « Start » / collage du texte du template (20:28-20:29, toutes ✓✓ grises),
+  AUCUNE réponse du bot. Détail clé : le 3e message est un COLLAGE du template envoyé comme
+  réponse (l'utilisateur a recopié le texte au lieu de taper le bouton).
+- Diagnostic API Zernio en direct (clé réelle) :
+  * GET /whatsapp/sandbox/sessions → session 6ab81ca2… phoneE164 237693845941, status
+    « pending », activatedAt null — la session ne s'est JAMAIS activée malgré 3 réponses livrées.
+  * GET /inbox/conversations → DATA [] — les réponses n'ont JAMAIS atteint le pipeline Zernio.
+  * GET /webhooks/settings → « CVDirect » (url cvdirect.vercel.app/api/whatsapp/webhook,
+    secret 8732c0…, failureCount 0, lastFiredAt 19:24:51 = événement test d'enregistrement
+    UNIQUEMENT) et « My Webhook » (créé manuellement par l'utilisateur, url racine Vercel, sans
+    secret, JAMAIS déclenché) → aucun message.received n'a jamais été émis pour les réponses.
+- Docs Zernio sandbox récupérées et analysées (docs.zernio.com/platforms/whatsapp/sandbox) :
+  « any text reply, including a tap on the "Reply and verify" button, flips the session to
+  active » + « message.received … fires for the reply itself ». Le comportement observé
+  (réponses livrées mais session pending + zéro webhook + inbox vide) indique un échec de
+  routage côté Zernio — hypothèse principale : réponses envoyées 30-90 s après le template
+  (propagation de la session dans le routeur pas encore effective) et/ou réponses texte depuis
+  WhatsApp Web au lieu du tap du bouton depuis le téléphone.
+- DÉCOUVERTE parallèle : l'utilisateur a DÉPLOYÉ l'app sur Vercel (cvdirect.vercel.app) et a
+  enregistré le webhook DEPUIS Vercel (auto-détection d'origine). Tests en direct :
+  * Écho signé (message.sent + HMAC secret local) → HTTP 200 {ok,ignored} → déploiement EN
+    LIGNE et secret ZERNIO_WEBHOOK_SECRET identique (signature vérifiée) ✓
+  * message.received signé réel (numéro fake 10000000001, « Bonjour ») → HTTP 200 {ok} (parse
+    OK, traitement en after()) MAIS GET /api/whatsapp/conversation?phone=10000000001 sur Vercel
+    → {ok:false,error:"Lecture de la conversation impossible."} → **BASE DE DONNÉES CASSEE sur
+    Vercel** (SQLite non persistant, comme anticipé — migration Neon Postgres requise).
+  Conséquence : tant que le webhook pointe vers Vercel, le bot traite les messages en after()
+  et échoue silencieusement sur la base — aucune réponse visible, sans erreur côté Zernio.
+- Actions correctives exécutées :
+  * POST /api/whatsapp/zernio/sandbox {phone +237693845941} → template RE-ENVLOYÉ (même
+    session, expiresAt rafraîchi 24 h — idempotent selon les docs).
+  * Consigne utilisateur : 1) re-enregistrer le webhook DEPUIS LE PANNEAU D'APERÇU (instance
+    locale = base fonctionnelle + même secret — la mise à jour PUT remplace l'URL Vercel sans
+    duplication), 2) répondre au template DEPUIS LE TÉLÉPHONE en tapant le bouton
+    « Reply and verify », 3) envoyer « Bonjour » → le bot répond dans le fil.
+  * Plan B si échec : révocation + session neuve + attendre ~2 min avant de répondre.
+- Aucune modification de code (diagnostic opérationnel pur). Vérifications : serveur local
+  200, lint inchangé.
+
+Stage Summary:
+- Cause racine sandbox inactive : réponses jamais traitées par Zernio (inbox vide, zéro
+  webhook, session pending) — très probablement réponses trop rapides (<90 s) et/ou depuis
+  WhatsApp Web en texte libre au lieu du bouton du template sur le téléphone.
+- Piège identifié : le webhook pointe vers le déploiement Vercel de l'utilisateur dont la base
+  SQLite est inopérante (prouvé par API : conversation illisible) — même après activation de
+  la session, le bot resterait muet. Solution immédiate : webhook → instance d'aperçu locale
+  (base OK, secret identique, PUT sans doublon) ; solution durable : migration Neon Postgres
+  (prochaine tâche proposée).
+- Template re-envoyé sur le téléphone de l'utilisateur ; instructions ordonnées livrées
+  (webhook d'abord, réponse téléphone ensuite). « My Webhook » manuel (racine Vercel) à
+  supprimer côté dashboard — inoffensif mais inutile.
