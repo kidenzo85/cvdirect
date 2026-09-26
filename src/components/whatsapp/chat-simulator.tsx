@@ -362,6 +362,9 @@ export function ChatSimulator({ onPhoneActive, onDashboardToken }: ChatSimulator
   const pollGenerationRef = useRef(0);
   const tempIdRef = useRef(-1);
   const phoneRef = useRef<string | null>(null);
+  // Dernier numéro dont la connexion a été TENTÉE (manuel ou reprise
+  // localStorage) : permet le bouton « Réessayer » de l'alerte hors-ligne.
+  const lastAttemptedPhoneRef = useRef<string | null>(null);
   const knownTokensRef = useRef<Set<string>>(new Set());
 
   phoneRef.current = phone;
@@ -537,6 +540,7 @@ export function ChatSimulator({ onPhoneActive, onDashboardToken }: ChatSimulator
   const connect = useCallback(
     async (nextPhone: string, options?: { sendGreeting?: boolean }) => {
       const sendGreeting = options?.sendGreeting ?? true;
+      lastAttemptedPhoneRef.current = nextPhone;
       setLoading(true);
       setOffline(false);
       try {
@@ -780,6 +784,26 @@ export function ChatSimulator({ onPhoneActive, onDashboardToken }: ChatSimulator
               <AlertDescription>
                 Le backend WhatsApp ne répond pas pour le moment. Réessayez dans un instant.
               </AlertDescription>
+              {lastAttemptedPhoneRef.current ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="mt-2 h-11 w-full cursor-pointer"
+                  disabled={loading}
+                  onClick={() =>
+                    void connect(lastAttemptedPhoneRef.current ?? "", {
+                      sendGreeting: false,
+                    })
+                  }
+                >
+                  {loading ? (
+                    <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <RefreshCw className="size-4" aria-hidden="true" />
+                  )}
+                  Réessayer la connexion
+                </Button>
+              ) : null}
             </Alert>
           </div>
         ) : null}

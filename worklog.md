@@ -1299,3 +1299,43 @@ Stage Summary:
   webhook, parcours complet CV→photo→paiement→PDF) est livré dans la réponse finale à l'utilisateur.
 - Rappel maintenu : révoquer le token GitHub partagé en chat ; .env JAMAIS commité (placeholders
   uniquement dans .env.example).
+
+---
+Task ID: 20
+Agent: Orchestrateur (secret webhook + résilience simulateur)
+Task: Répondre aux 2 questions utilisateur — génération ZERNIO_WEBHOOK_SECRET (où/comment, valeur pour Vercel) + erreur « Connexion au simulateur impossible » (diagnostic + correctif UX)
+
+Work Log:
+- Q1 ZERNIO_WEBHOOK_SECRET — vérifié le mécanisme dans zernio.ts (registerWebhook envoie
+  {name:"CVDirect", url, secret, events} à Zernio) : le secret N'EST PAS fourni par Zernio,
+  c'est un mot de passe que NOUS générons (openssl rand -hex 32), transmis à Zernio lors de
+  l'enregistrement du webhook, puis utilisé par Zernio pour signer (HMAC-SHA256) chaque webhook
+  et par notre route /api/whatsapp/webhook pour vérifier la signature (x-zernio-signature).
+  Local : déjà en place (.env, 64 hex). Vercel : même valeur à copier (guide livré à l'utilisateur).
+- Q2 « Connexion au simulateur impossible » — diagnostic : dev.log = 0 requête
+  /api/whatsapp/conversation reçue (échec réseau pur, PAS un bug serveur) ; cause = tentative au
+  moment exact de la restauration du .env (Task 19) qui a redémarré les workers Next.js
+  (« Reload env: .env » ×2 dans le log). Re-test complet curl + agent-browser : GET
+  /api/whatsapp/conversation → 200, connexion PhoneGate (+237 699 004 220) → OK, « Bonjour »
+  auto → menu 4 options, commande « menu » → réponse, 0 erreur console, 0×500.
+- CORRECTIF UX (additif, chat-simulator.tsx uniquement) : nouveau ref lastAttemptedPhoneRef
+  (dernier numéro dont la connexion a été tentée, manuel OU reprise localStorage) + bouton
+  « Réessayer la connexion » (h-11, Loader2/RefreshCw, disabled pendant loading) DANS l'alerte
+  « Connexion au simulateur impossible » — un échec transitoire ne bloque plus l'utilisateur
+  (avant : bannière sans action, il fallait retaper le numéro).
+- Vérification E2E du correctif (agent-browser, network route --abort) : blocage
+  /api/whatsapp/conversation → rechargement → alerte + bouton « Réessayer la connexion »
+  AFFICHÉ (capture 20-retry-button-offline.png) → déblocage → clic Réessayer → conversation
+  restaurée (« en ligne », fenêtre de chat) → commande « menu » → menu 4 options → 0 erreur
+  console. Captures : 20-simulator-connect-ok.png + 20-retry-button-offline.png.
+- Qualité : bun run lint 0 erreur (après modification), tsc --noEmit 0 erreur, dev.log propre
+  (uniquement 200 + le 400 Zernio sortant attendu sans session sandbox active).
+- Commit + push GitHub (kidenzo85/cvdirect).
+
+Stage Summary:
+- ZERNIO_WEBHOOK_SECRET = généré PAR NOUS (openssl rand -hex 32), pas sur Zernio ; flux documenté
+  pour l'utilisateur (local déjà configuré, valeur à copier dans Vercel → Settings → Environment
+  Variables, puis re-cliquer « Enregistrer le webhook » depuis le domaine Vercel).
+- Simulateur : l'erreur était TRANSITOIRE (restart serveur pendant la restauration .env), flux
+  revalidé 100 % OK ; correctif UX livré — bouton « Réessayer la connexion » dans l'alerte
+  hors-ligne, testé E2E avec blocage/déblocage réseau réel.
