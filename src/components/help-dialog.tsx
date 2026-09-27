@@ -43,7 +43,7 @@ const GUIDE_STEPS = [
     icon: Bot,
     title: "Ou tout faire via le bot WhatsApp",
     description:
-      "Onglet « Bot WhatsApp » : 24 modèles de CV avec aperçus visuels, lettre et demande d'emploi — remplissage guidé ou par photo de votre CV.",
+      "Onglet « Bot WhatsApp » : 24 modèles de CV avec aperçus visuels, lettre et demande d'emploi — remplissage guidé, photo de votre CV ou dictée vocale 🎙️ (racontez votre parcours, l'IA rédige).",
   },
   {
     icon: Gift,

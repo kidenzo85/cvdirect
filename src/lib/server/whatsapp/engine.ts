@@ -21,6 +21,7 @@ import {
   draftDemandeLetter,
   extractCvFromImage,
   extractCvFromText,
+  extractCvFromVoiceText,
   extractOfferText,
   isCurrentKeyword,
   normalizeDate,
@@ -28,6 +29,7 @@ import {
   type ExtractedCv,
   type LetterTone,
 } from "./ai";
+import { relayTranscribe } from "@/lib/server/ai-relay";
 import { extractPdfText, renderFirstPagePng } from "./pdf";
 import { getTemplateGridPreview, getTemplatePreview } from "./pdf/template-previews";
 import {
@@ -80,6 +82,7 @@ export const BUTTONS = {
   paySub: "pay_sub",
   modeFill: "mode_fill",
   modePhoto: "mode_photo",
+  modeVoice: "mode_voice",
   cvPhotoAdd: "cv_photo_add",
   cvPhotoSkip: "cv_photo_skip",
   cvPhotoReplace: "cv_photo_replace",
@@ -801,12 +804,68 @@ function cvModeButtons(): WOutMessage {
   return buttonsMessage("Très bien ! Comment souhaitez-vous procéder ?", [
     { id: BUTTONS.modeFill, label: "✍️ Remplir ici" },
     { id: BUTTONS.modePhoto, label: "📷 J'ai déjà mon CV" },
+    { id: BUTTONS.modeVoice, label: "🎙️ Décrire à la voix" },
   ]);
 }
 
 function cvPhotoPrompt(): WOutMessage {
   return textMessage("Envoyez-moi une photo de votre CV 📷 (ou le fichier PDF directement). Je lis tout et pré-remplis votre nouveau CV.");
 }
+
+// ------------------------------------------------------------
+// Dictée vocale (Task 23) — le parcours raconté à la voix
+// ------------------------------------------------------------
+
+/** Longueur minimale de transcription pour déclencher l'extraction
+ *  CV « dictée » (en dessous, le vocal est traité comme une réponse
+ *  texte ordinaire — « remplir », « photo », un nom court…). */
+const VOICE_DICTATION_MIN_CHARS = 80;
+
+const VOICE_DICTATION_PROMPT = [
+  "Racontez-moi votre parcours dans UN message vocal 🎙️",
+  "",
+  "Idéal 1 à 3 minutes. Décrivez librement :",
+  "• vos formations (diplôme, école, années)",
+  "• vos expériences (poste, entreprise, période, réalisations)",
+  "• vos compétences et langues",
+  "• vos coordonnées (nom, email, téléphone, ville)",
+  "",
+  "Je l'écoute, je structure et je rédige le CV — vous n'avez rien à taper !",
+].join("\n");
+
+function voiceDictationPrompt(): WOutMessage {
+  return textMessage(VOICE_DICTATION_PROMPT);
+}
+
+/** Vrai si l'extraction d'une dictée a produit au moins une donnée. */
+function hasAnyCvData(cv: ExtractedCv): boolean {
+  return (
+    cv.fullName !== "" ||
+    cv.jobTitle !== "" ||
+    cv.email !== "" ||
+    cv.phone !== "" ||
+    cv.city !== "" ||
+    cv.summary !== "" ||
+    cv.experiences.length > 0 ||
+    cv.education.length > 0 ||
+    cv.skills.length > 0 ||
+    cv.languages.length > 0
+  );
+}
+
+/** Écho de transcription (toujours visible : l'utilisateur contrôle
+ *  ce que le bot a compris — fiabilité ASR vérifiable en un coup d'œil). */
+function voiceEchoMessage(transcript: string): WOutMessage {
+  const flattened = transcript.replace(/\s*\n+\s*/g, " ").trim();
+  const clipped =
+    flattened.length > 280 ? `${flattened.slice(0, 280).trimEnd()}…` : flattened;
+  return textMessage(`🎙️ *J'ai entendu :* « ${clipped} »`);
+}
+
+const VOICE_TRANSCRIPTION_FAILURE_MESSAGE = [
+  "Je n'ai pas réussi à écouter ce vocal 😅 (service de transcription momentanément indisponible)",
+  "Réessayez dans un instant, ou écrivez votre réponse au clavier — tapez « menu » si besoin.",
+].join(" ");
 
 // ------------------------------------------------------------
 // Étape photo de profil (envoyée DIRECTEMENT dans la discussion)
@@ -1885,6 +1944,9 @@ interface DispatchInput {
   step: string;
   message: WInMessage;
   settings: WhatsAppSettings;
+  /** Transcription du vocal reçu (message substitué en texte) —
+   *  active le chemin « dictée de parcours » dans cv_mode. */
+  voiceTranscript?: string;
 }
 
 interface DispatchResult {
@@ -1896,6 +1958,7 @@ interface DispatchResult {
 
 async function dispatch(input: DispatchInput): Promise<DispatchResult> {
   const { user, context, message, settings } = input;
+  const voiceTranscript = input.voiceTranscript ?? "";
   const step = input.step;
   const text = (message.text ?? "").trim();
   const flat = deaccentLower(text);
@@ -1992,6 +2055,32 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
   }
 
   if (step === "cv_mode" || step === "cv_identity") {
+    // Dictée vocale (Task 23) : vocal suffisamment long → extraction IA
+    // dédiée (sublimation sans invention), même confirmation qu'une
+    // photo de CV. En dessous du seuil, le vocal a été substitué en
+    // texte et suit les branches normales ci-dessous.
+    if (voiceTranscript.length >= VOICE_DICTATION_MIN_CHARS) {
+      try {
+        const extracted = await extractCvFromVoiceText(voiceTranscript);
+        if (hasAnyCvData(extracted)) {
+          mergeExtracted(context, extracted);
+          return {
+            step: "cv_confirm",
+            context,
+            messages: [
+              buttonsMessage(cvConfirmSummary(context.cv ?? {}), [
+                { id: BUTTONS.cvConfirmOk, label: "✅ C'est bon" },
+                { id: BUTTONS.cvConfirmEdit, label: "✏️ Compléter/Corriger" },
+              ]),
+            ],
+          };
+        }
+      } catch (error) {
+        console.error("[whatsapp/engine] extraction dictée vocale impossible :", error);
+        // Repli volontaire : la transcription suit le chemin texte.
+      }
+    }
+
     // Photo / PDF reçu → extraction IA puis confirmation.
     if (message.kind === "image" || message.kind === "document") {
       try {
@@ -2020,6 +2109,17 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
     }
     if (action === BUTTONS.modePhoto || flat.includes("photo") || flat.includes("deja") || flat.includes("déjà")) {
       return { step: "cv_mode", context, messages: [cvPhotoPrompt()] };
+    }
+    // Mode dictée vocale : invite à raconter son parcours à la voix.
+    if (
+      action === BUTTONS.modeVoice ||
+      flat.includes("voix") ||
+      flat.includes("vocal") ||
+      flat.includes("dict") ||
+      flat.includes("decri") ||
+      flat.includes("racont")
+    ) {
+      return { step: "cv_mode", context, messages: [voiceDictationPrompt()] };
     }
 
     if (step === "cv_identity" && text !== "") {
@@ -2532,6 +2632,31 @@ export async function processIncomingMessage(
       await attachReferral(normalizedPhone, message.text);
     }
 
+    // Vocaux (Task 23) : transcription IA via le relais (Groq Whisper
+    // → z-ai ASR) AVANT dispatch — la transcription est substituée au
+    // texte, donc TOUTES les étapes acceptent la voix sans changement.
+    // L'écho 🎙️ est préfixé aux réponses pour que l'utilisateur voie ce
+    // qui a été compris (fiabilité ASR toujours vérifiable).
+    let effectiveMessage = message;
+    let voiceTranscript: string | undefined;
+    if (message.kind === "audio" && (message.audioBase64 ?? "") !== "") {
+      try {
+        const transcription = await relayTranscribe(message.audioBase64 ?? "", message.audioMime ?? "audio/ogg");
+        voiceTranscript = transcription.text;
+        const combined = [message.text ?? "", transcription.text]
+          .map((part) => part.trim())
+          .filter((part) => part !== "")
+          .join("\n");
+        effectiveMessage = { kind: "text", text: combined.slice(0, 4000) };
+        console.info(
+          `[whatsapp/engine] vocal transcrit via ${transcription.provider} en ${transcription.durationMs} ms (${transcription.text.length} caractères).`,
+        );
+      } catch (error) {
+        console.error("[whatsapp/engine] transcription vocale impossible :", error);
+        return [textMessage(VOICE_TRANSCRIPTION_FAILURE_MESSAGE)];
+      }
+    }
+
     let state = await db.wConversationState.findUnique({ where: { userId: user.id } });
     if (!state) {
       state = await db.wConversationState.create({
@@ -2543,9 +2668,15 @@ export async function processIncomingMessage(
       user,
       context: readContext(state.context),
       step: state.step,
-      message,
+      message: effectiveMessage,
       settings: await getWhatsAppSettings(),
+      voiceTranscript,
     });
+
+    // Écho de transcription en tête des réponses du bot.
+    if (voiceTranscript !== undefined && voiceTranscript.length > 0) {
+      result.messages.unshift(voiceEchoMessage(voiceTranscript));
+    }
 
     if (result.messages.length > 0) {
       await journalOutgoing(

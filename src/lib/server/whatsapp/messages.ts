@@ -49,7 +49,7 @@ export interface WOutMessage {
 
 /** Message ENTRANT normalisé (webhook Zernio et simulateur). */
 export interface WInMessage {
-  kind: "text" | "button" | "list_reply" | "image" | "document";
+  kind: "text" | "button" | "list_reply" | "image" | "document" | "audio";
   text?: string;
   buttonId?: string;
   listId?: string;
@@ -57,6 +57,10 @@ export interface WInMessage {
   imageMime?: string;
   documentBase64?: string;
   documentFilename?: string;
+  /** Vocal (kind "audio") — audio en base64, transcrit par le moteur
+   *  via le relais IA (Groq Whisper → z-ai ASR) AVANT dispatch. */
+  audioBase64?: string;
+  audioMime?: string;
 }
 
 /** Résumé journalisable d'un message (jamais les base64 volumineux
@@ -81,6 +85,11 @@ export interface WJournalBody {
   documentFilename?: string;
   documentCaption?: string;
   documentChars?: number;
+  /** Vocal entrant : mime + taille seulement (le base64 ne vit
+   *  JAMAIS dans le journal ; la transcription est echoïée en texte
+   *  dans la réponse du bot). */
+  audioMime?: string;
+  audioChars?: number;
   paymentUrl?: string;
   paymentLabel?: string;
   paymentAmount?: number;
@@ -127,6 +136,10 @@ export function journalBodyOfIncoming(message: WInMessage): WJournalBody {
   if (message.documentBase64 !== undefined) {
     body.documentFilename = message.documentFilename ?? "";
     body.documentChars = message.documentBase64.length;
+  }
+  if (message.audioBase64 !== undefined) {
+    body.audioMime = message.audioMime ?? "audio/ogg";
+    body.audioChars = message.audioBase64.length;
   }
   return body;
 }

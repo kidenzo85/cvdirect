@@ -1,87 +1,24 @@
 // ============================================================
-// CVDirect WhatsApp — Module IA dédié (z-ai-web-dev-sdk, SERVEUR)
-// Singleton ZAI propre au périmètre WhatsApp (frontière additive :
-// src/lib/server/ai.ts reste inchangé). Extraction CV depuis un
-// texte brut ou une photo (VLM), transcription d'offre, rédaction
-// de lettre. Sorties TOUJOURS plafonnées et typées.
+// CVDirect WhatsApp — Module IA dédié (SERVEUR)
+// Extraction CV depuis un texte brut, une photo (VLM) ou une
+// DICTÉE VOCALE (transcription), transcription d'offre, rédaction
+// de lettre. Toutes les capacités passent par le RELAI multi-
+// fournisseurs (ai-relay.ts : OpenRouter 10 modèles gratuits qui
+// se relaient → repli z-ai). Sorties TOUJOURS plafonnées et typées.
 // ============================================================
 
 import { randomUUID } from "node:crypto";
-import ZAI from "z-ai-web-dev-sdk";
+import { relayComplete, relayVision } from "@/lib/server/ai-relay";
 import type { Education, Experience, LanguageItem, SkillItem } from "@/lib/types";
 
-type ZaiClient = Awaited<ReturnType<typeof ZAI.create>>;
-
-let zaiPromise: Promise<ZaiClient> | null = null;
-
-/** Instance ZAI partagée du périmètre WhatsApp (une seule par processus). */
-async function getZai(): Promise<ZaiClient> {
-  if (!zaiPromise) {
-    zaiPromise = ZAI.create();
-  }
-  return zaiPromise;
-}
-
-/** Appel LLM brut avec une relance unique si la réponse est vide. */
+/** Appel LLM via le relais (OpenRouter → z-ai). */
 async function complete(system: string, user: string): Promise<string> {
-  const zai = await getZai();
-  const ask = async (): Promise<string> => {
-    const completion = await zai.chat.completions.create({
-      messages: [
-        { role: "assistant", content: system },
-        { role: "user", content: user },
-      ],
-      thinking: { type: "disabled" },
-    });
-    return (completion.choices[0]?.message?.content ?? "").trim();
-  };
-
-  let text = await ask();
-  if (text.length === 0) {
-    await new Promise((resolve) => setTimeout(resolve, 800));
-    text = await ask();
-  }
-  if (text.length === 0) {
-    throw new Error("Réponse IA vide");
-  }
-  return text;
+  return relayComplete(system, user);
 }
 
-/** Appel VLM (vision) avec relance unique si la réponse est vide. */
+/** Appel VLM (vision) via le relais (OpenRouter vision → z-ai VLM). */
 async function completeVision(system: string, prompt: string, imageBase64: string, mime: string): Promise<string> {
-  const zai = await getZai();
-  const dataUrl = `data:${mime || "image/jpeg"};base64,${imageBase64}`;
-  const ask = async (): Promise<string> => {
-    // NB : le SDK exige « model » dans ses types, mais l'endpoint
-    // /chat/completions/vision dédié n'en attend pas (pattern du skill
-    // VLM, validé E2E) — le cast préserve le comportement éprouvé.
-    const body = {
-      messages: [
-        {
-          role: "user",
-          content: [
-            { type: "text", text: `${system}\n\n${prompt}` },
-            { type: "image_url", image_url: { url: dataUrl } },
-          ],
-        },
-      ],
-      thinking: { type: "disabled" },
-    };
-    const completion = await zai.chat.completions.createVision(
-      body as unknown as Parameters<typeof zai.chat.completions.createVision>[0],
-    );
-    return (completion.choices[0]?.message?.content ?? "").trim();
-  };
-
-  let text = await ask();
-  if (text.length === 0) {
-    await new Promise((resolve) => setTimeout(resolve, 800));
-    text = await ask();
-  }
-  if (text.length === 0) {
-    throw new Error("Réponse VLM vide");
-  }
-  return text;
+  return relayVision(system, prompt, imageBase64, mime);
 }
 
 /** Échappe les sauts de ligne/taboletions BRUTS à l'intérieur des chaînes
@@ -437,6 +374,39 @@ export async function extractCvFromImage(imageBase64: string, mime: string): Pro
   const parsed = extractJsonObject(raw);
   if (!parsed) {
     throw new Error("Extraction CV (photo) : réponse VLM illisible");
+  }
+  return coerceExtractedCv(parsed);
+}
+
+// ------------------------------------------------------------
+// Extraction CV depuis une DICTÉE VOCALE (transcription ASR)
+// ------------------------------------------------------------
+
+const CV_VOICE_EXTRACTION_ADDENDUM = [
+  "CONTEXTE : le texte est la TRANSCRIPTION d'un message vocal dicté par le candidat.",
+  "Il peut contenir des hésitations et mots vides (« euh », « ben », « voilà », « quoi ») : ignore-les.",
+  "SUBLIME le fond sans l'inventer : reformule les réalisations avec des verbes d'action en début de phrase,",
+  "et conserve tout chiffre/durée/formulation résultat DÉJÀ PRÉSENT dans la dictée (jamais inventé).",
+  "Le « summary » est rédigé comme une accroche professionnelle percutante (2-3 phrases, à la 1re personne).",
+  "Les dates relatives (« il y a trois ans ») sont converties en années absolues UNIQUEMENT si le calcul est certain,",
+  "sinon garde l'année telle que dictée ; à défaut de toute date, omet le champ.",
+  "Structure les expériences dans l'ordre chronologique INVERSE (la plus récente d'abord).",
+].join(" ");
+
+/**
+ * Extrait un CV structuré depuis la transcription d'une dictée
+ * vocale (parcours raconté à la voix). Le prompt tolère les mots
+ * vides et sublime la formulation sans jamais inventer de faits.
+ */
+export async function extractCvFromVoiceText(transcript: string): Promise<ExtractedCv> {
+  const clipped = cap(transcript, 12_000);
+  const raw = await complete(
+    `${CV_EXTRACTION_SYSTEM} ${CV_VOICE_EXTRACTION_ADDENDUM}`,
+    `Transcription du message vocal (parcours dicté par le candidat) :\n"""\n${clipped}\n"""\nExtrais et sublime le CV au format JSON imposé.`,
+  );
+  const parsed = extractJsonObject(raw);
+  if (!parsed) {
+    throw new Error("Extraction CV (dictée vocale) : réponse IA illisible");
   }
   return coerceExtractedCv(parsed);
 }

@@ -624,7 +624,8 @@ export async function parseZernioWebhook(payload: unknown): Promise<ParsedZernio
     }
 
     // 2) Pièces jointes — téléchargées immédiatement (Bearer, 15 s, 6 Mo) ;
-    //    l'image prime sur le fichier ; échec → repli texte éventuel.
+    //    l'image prime sur le vocal, qui prime sur le fichier ; échec →
+    //    repli sur la pièce jointe suivante puis texte éventuel.
     const attachments = Array.isArray(message.attachments) ? (message.attachments as unknown[]) : [];
     for (const entry of attachments) {
       const attachment = asRecord(entry);
@@ -641,6 +642,37 @@ export async function parseZernioWebhook(payload: unknown): Promise<ParsedZernio
         messageKey,
         conversationId,
       };
+    }
+    // 2 bis) Vocaux (notes audio WhatsApp — ogg/opus typiquement) : le
+    // moteur les transcrit via le relais IA (Groq Whisper → z-ai ASR)
+    // et substitue la transcription au texte. Le mime est normalisé
+    // (paramètres « ;codecs=… » retirés) vers la whitelist du relais.
+    const AUDIO_MIME_WHITELIST = new Set([
+      "audio/ogg",
+      "audio/mpeg",
+      "audio/mp3",
+      "audio/mp4",
+      "audio/m4a",
+      "audio/x-m4a",
+      "audio/wav",
+      "audio/x-wav",
+      "audio/webm",
+      "audio/flac",
+      "audio/aac",
+    ]);
+    for (const entry of attachments) {
+      const attachment = asRecord(entry);
+      const attachmentType = str(attachment?.type);
+      if (attachment === null || (attachmentType !== "audio" && attachmentType !== "voice")) continue;
+      const mime = str(attachment.mimeType).split(";")[0].trim().toLowerCase();
+      if (mime !== "" && !AUDIO_MIME_WHITELIST.has(mime)) continue;
+      const url = str(attachment.url);
+      if (url === "") continue;
+      const base64 = await downloadAttachment(url);
+      if (base64 === null) continue;
+      const voice: WInMessage = { kind: "audio", audioBase64: base64, audioMime: mime || "audio/ogg" };
+      if (text !== "") voice.text = text;
+      return { phone, message: voice, messageKey, conversationId };
     }
     for (const entry of attachments) {
       const attachment = asRecord(entry);

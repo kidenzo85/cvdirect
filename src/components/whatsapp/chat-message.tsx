@@ -19,6 +19,7 @@ import {
   Image as ImageIcon,
   ListChecks,
   Lock,
+  Mic,
   MousePointerClick,
   ShieldCheck,
   TrendingUp,
@@ -61,7 +62,7 @@ export interface BotBubbleData {
 
 /** Bulle de l'utilisateur (entrante) — unifiée message envoyé / journal. */
 export interface UserBubbleData {
-  kind: "text" | "button" | "list_reply" | "image" | "document";
+  kind: "text" | "button" | "list_reply" | "image" | "document" | "audio";
   text?: string;
   buttonLabel?: string;
   listLabel?: string;
@@ -70,6 +71,10 @@ export interface UserBubbleData {
   documentFilename?: string;
   documentChars?: number;
   documentCaption?: string;
+  /** Vocal entrant : taille base64 (transcript/optimiste) + durée.
+   *  Le base64 audio n'est jamais conservé : indicateur visuel seul. */
+  audioChars?: number;
+  audioDurationSec?: number;
 }
 
 export interface ChatMessageProps {
@@ -315,6 +320,43 @@ function ImageBlock({
 // Bulles
 // ------------------------------------------------------------
 
+/** Durée d'un vocal « m:ss » (ex. 0:12, 1:05). */
+function formatAudioDuration(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  return `${Math.floor(safe / 60)}:${String(safe % 60).padStart(2, "0")}`;
+}
+
+/** Vocal de l'utilisateur : indicateur visuel (icône + waveform
+ *  décoratif + durée/taille) — le base64 audio n'est JAMAIS conservé
+ *  côté transcript, il n'y a donc pas de lecteur audio. Les hauteurs
+ *  des barres sont précalculées depuis audioChars par modulo : STABLES
+ *  d'un rendu à l'autre (jamais de Math.random dans le rendu). */
+function UserAudioBlock({ chars, durationSec }: { chars?: number; durationSec?: number }) {
+  const seed = typeof chars === "number" && chars > 0 ? chars : 7;
+  const bars = Array.from({ length: 9 }, (_, index) => 25 + (((seed * (index + 3)) % 17) * 75) / 16);
+  return (
+    <div className="flex min-w-0 items-center gap-3 rounded-xl border border-white/20 bg-white/10 p-3">
+      <Mic className="size-5 shrink-0" aria-hidden="true" />
+      <span className="min-w-0 flex-1">
+        <span className="block text-sm font-medium">Message vocal</span>
+        <span className="block text-xs opacity-70">
+          {typeof durationSec === "number" && durationSec > 0 ? `${formatAudioDuration(durationSec)} · ` : ""}
+          {typeof chars === "number" && chars > 0 ? formatDocumentChars(chars) : ""}
+        </span>
+      </span>
+      <span className="flex h-6 shrink-0 items-center gap-[3px]" aria-hidden="true">
+        {bars.map((height, index) => (
+          <span
+            key={index}
+            className="w-[3px] rounded-full bg-white/75"
+            style={{ height: `${Math.round(height)}%` }}
+          />
+        ))}
+      </span>
+    </div>
+  );
+}
+
 function BotBubble({
   data,
   documentTx,
@@ -408,6 +450,9 @@ function UserBubble({ data }: { data: UserBubbleData }) {
             <span className="text-xs opacity-70">{formatDocumentChars(data.documentChars)}</span>
           </span>
         </div>
+      ) : null}
+      {data.kind === "audio" ? (
+        <UserAudioBlock chars={data.audioChars} durationSec={data.audioDurationSec} />
       ) : null}
       {data.kind === "button" ? (
         <span className="inline-flex max-w-full items-center gap-2 rounded-xl border border-white/25 bg-white/10 px-3 py-1.5 text-sm font-medium">

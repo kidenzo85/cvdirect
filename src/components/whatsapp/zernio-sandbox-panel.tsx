@@ -27,6 +27,7 @@ import {
 import { motion } from "framer-motion";
 import {
   AlertTriangle,
+  Bot,
   Building2,
   Check,
   ChevronDown,
@@ -36,6 +37,7 @@ import {
   KeyRound,
   Loader2,
   MessageSquare,
+  Mic,
   Phone,
   PlugZap,
   RefreshCw,
@@ -86,6 +88,34 @@ interface ZernioWebhook {
   isActive?: boolean;
 }
 
+/** Modèle gratuit OpenRouter surveillé par le relais IA (miroir client
+ *  du type serveur — les types serveur ne s'importent JAMAIS ici). */
+interface AiRelayModelStatusInfo {
+  id: string;
+  state: "ok" | "cooldown" | "dead";
+  failures: number;
+}
+
+/** État du relais IA (champ additif `ai` de GET /status — Groq Whisper,
+ *  OpenRouter, replis z-ai ; jamais de secret, jamais de clé). */
+interface AiRelayStatusInfo {
+  chat: {
+    openRouter: boolean;
+    models: AiRelayModelStatusInfo[];
+    zaiFallback: true;
+    lastModel: string | null;
+  };
+  vision: { openRouter: boolean; models: string[] };
+  transcription: {
+    groq: boolean;
+    model: string;
+    openRouterOmni: boolean;
+    zaiFallback: true;
+    lastProvider: string | null;
+    lastError: string | null;
+  };
+}
+
 /** Réponse de GET /api/whatsapp/zernio/status. */
 interface ZernioStatusResponse {
   ok: true;
@@ -99,6 +129,9 @@ interface ZernioStatusResponse {
   session: ZernioSession | null;
   webhooks: ZernioWebhook[] | null;
   canTest: boolean;
+  /** Extension additive (Task 23) : absente sur les déploiements plus
+   *  anciens — le rendu doit rester correct sans elle. */
+  ai?: AiRelayStatusInfo;
 }
 
 /** Réponse de POST /api/whatsapp/zernio/sandbox. */
@@ -257,6 +290,18 @@ const ACCOUNT_SOURCE_LABELS: Record<string, string> = {
   sandbox: "sandbox Zernio",
   connected: "compte connecté",
 };
+
+/** États non « ok » des modèles OpenRouter (affichage sobre en français). */
+const MODEL_STATE_LABELS: Record<string, string> = {
+  cooldown: "en veille",
+  dead: "hors service",
+};
+
+/** Coupe un texte technique trop long pour l'affichage (le tooltip
+ *  conserve la valeur complète). */
+function truncateText(text: string, max = 120): string {
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
 
 // ------------------------------------------------------------
 // Petit composant interne : puce d'état colorée
@@ -474,6 +519,10 @@ export function ZernioSandboxPanel() {
   const session = status?.session ?? null;
   const sessionPending = session?.status === "pending";
   const sessionActive = session?.status === "active";
+
+  // Relais IA (champ additif `ai` — absent sur les déploiements anciens).
+  const ai = status?.ai ?? null;
+  const chatModelsOk = ai ? ai.chat.models.filter((model) => model.state === "ok").length : 0;
 
   return (
     <section
@@ -881,6 +930,83 @@ export function ZernioSandboxPanel() {
                       </p>
                     ) : null}
                   </section>
+
+                  {/* ===== 3bis. Relais IA (extension additive — absente = rien d'affiché) ===== */}
+                  {ai ? (
+                    <>
+                      <Separator />
+                      <section
+                        aria-label="Relais IA du bot (transcription des vocaux et réponses)"
+                        className="flex flex-col gap-3"
+                      >
+                        <h4 className="text-xs font-semibold tracking-wider text-muted-foreground uppercase">
+                          🤖 Relais IA
+                        </h4>
+                        <div className="flex flex-col gap-2.5">
+                          {/* Transcription des messages vocaux */}
+                          <div className="flex flex-col gap-2 rounded-lg border border-border/70 bg-background/80 p-3">
+                            <ul className="flex flex-wrap gap-2" aria-label="Transcription des messages vocaux">
+                              <StatusChip
+                                tone={ai.transcription.groq ? "ok" : "muted"}
+                                icon={Mic}
+                                title={ai.transcription.groq ? `Groq ${ai.transcription.model}` : undefined}
+                              >
+                                {ai.transcription.groq
+                                  ? `configuré (${ai.transcription.model})`
+                                  : "Groq non configuré — repli z-ai"}
+                              </StatusChip>
+                            </ul>
+                            {ai.transcription.lastError ? (
+                              <p
+                                className="text-xs text-amber-700 dark:text-amber-300"
+                                title={ai.transcription.lastError}
+                              >
+                                Dernier échec : {truncateText(ai.transcription.lastError)}
+                              </p>
+                            ) : null}
+                          </div>
+                          {/* Modèles de langage des réponses */}
+                          <div className="flex flex-col gap-2 rounded-lg border border-border/70 bg-background/80 p-3">
+                            <ul className="flex flex-wrap gap-2" aria-label="Modèles de langage des réponses">
+                              <StatusChip
+                                tone={ai.chat.openRouter && ai.chat.models.length > 0 ? "ok" : "muted"}
+                                icon={Bot}
+                              >
+                                {ai.chat.openRouter && ai.chat.models.length > 0
+                                  ? chatModelsOk === ai.chat.models.length
+                                    ? `${ai.chat.models.length} modèle${ai.chat.models.length > 1 ? "s" : ""} gratuit${ai.chat.models.length > 1 ? "s" : ""}`
+                                    : `${chatModelsOk}/${ai.chat.models.length} modèles gratuits disponibles`
+                                  : "OpenRouter non configuré — z-ai direct"}
+                              </StatusChip>
+                            </ul>
+                            {ai.chat.openRouter && ai.chat.models.length > 0 ? (
+                              <p
+                                className="font-mono text-[11px] leading-relaxed break-all text-muted-foreground"
+                                title="Modèles gratuits OpenRouter surveillés (état courant)"
+                              >
+                                {ai.chat.models
+                                  .map((model) =>
+                                    model.state === "ok"
+                                      ? model.id
+                                      : `${model.id} (${MODEL_STATE_LABELS[model.state] ?? model.state})`,
+                                  )
+                                  .join(" · ")}
+                              </p>
+                            ) : null}
+                            {ai.chat.lastModel ? (
+                              <p className="text-xs text-muted-foreground">
+                                Dernier modèle utilisé : <span className="font-mono">{ai.chat.lastModel}</span>
+                              </p>
+                            ) : null}
+                          </div>
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          Ajoutez GROQ_API_KEY et OPENROUTER_API_KEY dans .env pour activer les
+                          fournisseurs externes.
+                        </p>
+                      </section>
+                    </>
+                  ) : null}
 
                   {/* ===== 4. Aide intégrée ===== */}
                   <Separator />

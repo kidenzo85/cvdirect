@@ -23,7 +23,8 @@ export type WhatsAppIncomingMessage =
       kind: "document";
       documentBase64: string;
       documentFilename: string;
-    };
+    }
+  | { kind: "audio"; audioBase64: string; audioMime: string };
 
 /** Corps de POST /api/whatsapp/simulate. */
 export interface WhatsAppSimulateRequest {

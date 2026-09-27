@@ -2,10 +2,12 @@
 // CVDirect — GET /api/whatsapp/zernio/status
 // Diagnostic de l'intégration Zernio : configuration d'envoi, secret
 // webhook, accountId (et sa source), numéro sandbox, session active,
-// webhooks déclarés. Aucun secret exposé (booléens, ids, numéros).
+// webhooks déclarés + état du RELAI IA (Task 23 : OpenRouter / Groq
+// / replis z-ai — booléens et ids de modèles, jamais de secret).
 // ============================================================
 
 import { getClientIp, jsonError, jsonOk } from "@/lib/server/http";
+import { relayStatus } from "@/lib/server/ai-relay";
 import { consumeRateLimit } from "@/lib/server/rate-limit";
 import { fetchZernioStatus } from "@/lib/server/whatsapp/zernio";
 
@@ -19,5 +21,7 @@ export async function GET(request: Request): Promise<Response> {
   }
 
   const status = await fetchZernioStatus();
-  return jsonOk(status);
+  // Extension additive (Task 23) : l'état du relais IA accompagne le
+  // diagnostic Zernio — les clients qui l'ignorent ne changent pas.
+  return jsonOk({ ...status, ai: relayStatus() });
 }

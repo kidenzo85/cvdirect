@@ -239,6 +239,9 @@ export interface WhatsAppJournalBody {
   documentFilename?: string;
   documentCaption?: string;
   documentChars?: number;
+  /** Vocal entrant : mime + taille (base64 jamais journalisé). */
+  audioMime?: string;
+  audioChars?: number;
   paymentUrl?: string;
   paymentLabel?: string;
   paymentAmount?: number;

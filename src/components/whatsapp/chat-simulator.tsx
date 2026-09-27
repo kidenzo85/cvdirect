@@ -116,6 +116,12 @@ function buildUserBubble(entry: WhatsAppTranscriptEntry): UserBubbleData {
     data.documentFilename = body.documentFilename;
     data.documentChars = body.documentChars;
     data.documentCaption = body.documentCaption;
+  } else if (body.audioMime !== undefined || body.audioChars !== undefined) {
+    // Vocal entrant : le transcript ne conserve que mime + taille
+    // (le base64 audio n'est jamais journalisé ; la durée n'y figure
+    // pas non plus — la bulle l'omet simplement).
+    data.kind = "audio";
+    data.audioChars = body.audioChars;
   }
   return data;
 }
@@ -687,6 +693,28 @@ export function ChatSimulator({ onPhoneActive, onDashboardToken }: ChatSimulator
     [sendMessage, waitingBot],
   );
 
+  const handleSendAudio = useCallback(
+    (audioBase64: string, audioMime: string, durationSec: number) => {
+      if (waitingBot) return;
+      const id = `temp-${tempIdRef.current}`;
+      tempIdRef.current -= 1;
+      void sendMessage(
+        { kind: "audio", audioBase64, audioMime },
+        {
+          id,
+          direction: "in",
+          createdAt: new Date().toISOString(),
+          user: {
+            kind: "audio",
+            audioChars: audioBase64.length,
+            audioDurationSec: durationSec > 0 ? durationSec : undefined,
+          },
+        },
+      );
+    },
+    [sendMessage, waitingBot],
+  );
+
   /** « ▶️ Simuler le paiement » → webhook + polling de la livraison différée. */
   const handleSimulatePayment = useCallback(
     async (tx: string) => {
@@ -961,6 +989,7 @@ export function ChatSimulator({ onPhoneActive, onDashboardToken }: ChatSimulator
           onSendText={handleSendText}
           onSendImage={handleSendImage}
           onSendDocument={handleSendDocument}
+          onSendAudio={handleSendAudio}
         />
       </section>
 

@@ -8,7 +8,7 @@
 import { z } from "zod";
 
 export const wInMessageSchema = z.object({
-  kind: z.enum(["text", "button", "list_reply", "image", "document"]),
+  kind: z.enum(["text", "button", "list_reply", "image", "document", "audio"]),
   text: z.string().max(4000).optional(),
   buttonId: z.string().max(120).optional(),
   listId: z.string().max(120).optional(),
@@ -18,6 +18,24 @@ export const wInMessageSchema = z.object({
   imageMime: z.enum(["image/png", "image/jpeg", "image/jpg", "image/webp"]).optional(),
   documentBase64: z.string().max(6_500_000).optional(),
   documentFilename: z.string().max(200).optional(),
+  // Vocaux (Task 23) : base64 plafonné comme les autres pièces jointes ;
+  // whitelist des mimes réellement transcrits par le relais (Groq/z-ai).
+  audioBase64: z.string().max(6_500_000).optional(),
+  audioMime: z
+    .enum([
+      "audio/ogg",
+      "audio/mpeg",
+      "audio/mp3",
+      "audio/mp4",
+      "audio/m4a",
+      "audio/x-m4a",
+      "audio/wav",
+      "audio/x-wav",
+      "audio/webm",
+      "audio/flac",
+      "audio/aac",
+    ])
+    .optional(),
 });
 
 export type WInMessagePayload = z.infer<typeof wInMessageSchema>;

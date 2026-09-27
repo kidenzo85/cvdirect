@@ -1660,3 +1660,274 @@ Stage Summary:
   commandes offres/abonnement, non-régression (Phase 1, affiliation, photo, panneau sandbox).
 - Captures : audit-screenshots/22-e-01…12. Performance notée : première génération de galerie
   ~10-15 s (PDF+PNG à froid), instantanée ensuite (cache process).
+
+---
+Task ID: 23-c
+Agent: Frontend (saisie vocale + statut IA)
+Task: Micro 🎙️ simulateur (MediaRecorder→WAV), bulles vocales, fichiers audio, carte relais IA panneau Zernio
+
+Work Log:
+- Lecture préalable : worklog (Tasks 19-22), chat-input.tsx, chat-message.tsx, chat-simulator.tsx,
+  zernio-sandbox-panel.tsx, whatsapp-utils.tsx, lib/types.ts (body.audioMime/audioChars déjà présents —
+  contrat Task 23), lib/whatsapp-api.ts (kind "audio" déjà typé), schemas.ts (whitelist des 11 mimes),
+  ai-relay.ts (relayStatus/AiRelayStatus), route zernio/status (champ additif `ai` confirmé).
+- SEULS fichiers modifiés : 4 composants client + 1 micro-correctif typage dans un script tmp de test
+  (aucun fichier serveur, aucun route, aucune page) :
+- 1) chat-input.tsx (+~280 l.) : prop additive `onSendAudio(base64, mime, durationSec)` ;
+  bouton 🎙️ (Mic) AVANT le textarea, ghost size-11 rounded-full hover émeraude → en enregistrement :
+  fond rouge + icône Square (arrêt) + badge rouge pulsant « Enregistrement vocal — 0:07 / 2:00 »
+  AU-DESSUS de la barre + textarea désactivé (placeholder « ● Enregistrement vocal en cours… ») ;
+  arrêt auto à 120 s (intervalle 1 s, secondsRef hors setState pur) ; getUserMedia+MediaRecorder
+  (chunks 250 ms) → blob → WAV mono 16 kHz : AudioContext.decodeAudioData → OfflineAudioContext(1,
+  duration×16k) (down-mix auto des canaux) → encodage RIFF/PCM16 manuel (~45 l., ZÉRO dépendance
+  externe) → base64 par morceaux 0x8000 (pile préservée) → onSendAudio(base64, "audio/wav", durée) ;
+  vocal < 1 s → toast info sans envoi ; blob vide → retour silencieux ; onstop libère TOUJOURS les
+  tracks du micro ; démontage : minuteur vidé + recorderRef neutralisé AVANT l'arrêt des tracks →
+  aucun envoi post-unmount ; getUserMedia indisponible OU refusé (iframe sans allow — cas nominal du
+  preview) → toast sonner « Micro indisponible » + description 📎 + OUVERTURE du sélecteur audio caché
+  (accept="audio/*") qui envoie le fichier TEL QUEL : file.type whitelisté sinon « audio/mpeg » si
+  extension .mp3/.m4a, sinon rejet + toast « Format audio non pris en charge » ; trombone existant :
+  accept="application/pdf,audio/*" + routage file.type.startsWith("audio/") → vocal, sinon PDF →
+  onSendDocument (garde 6 Mo inchangée, réutilise openFilePicker/readAsBase64).
+- 2) chat-message.tsx : UserBubbleData + kind "audio" + audioChars?/audioDurationSec? ; UserAudioBlock :
+  icône Mic + libellé « Message vocal » + durée « m:ss » si connue + taille Ko via formatDocumentChars
+  (réutilisé, caché si chars inconnu pour éviter le fallback « PDF ») + waveform décoratif de 9 barres
+  verticales dont les hauteurs (25-100 %) sont PRÉCALCULÉES depuis audioChars par modulo — stables
+  d'un rendu à l'autre, JAMAIS de Math.random dans le render ; pas de lecteur audio (le base64 n'est
+  jamais conservé côté transcript) — indicateur visuel seul.
+- 3) chat-simulator.tsx : handleSendAudio (modèle handleSendImage — optimistic
+  user {kind:"audio", audioChars, audioDurationSec} + sendMessage({kind:"audio", audioBase64,
+  audioMime})) ; buildUserBubble : branche body.audioMime/body.audioChars → kind "audio" (transcript
+  rechargé : durée absente = omise) ; onSendAudio passé à ChatInput.
+- 4) zernio-sandbox-panel.tsx : interface locale miroir AiRelayStatusInfo (+ AiRelayModelStatusInfo)
+  — les types serveur ne s'importent JAMAIS côté client ; champ `ai?:` FACULTATIF sur le miroir de
+  GET /status (rendu identique si absent) ; nouvelle section « 🤖 Relais IA » (entre Webhook et
+  Aide) : ligne transcription (StatusChip Mic : « configuré (whisper-large-v3-turbo) » si
+  ai.transcription.groq sinon « Groq non configuré — repli z-ai » + lastError tronqué 120 car.
+  en ambre si présent) ; ligne LLM (StatusChip Bot : « N modèles gratuits » — ou « X/N modèles
+  gratuits disponibles » si certains en veille/hors service — sinon « OpenRouter non configuré —
+  z-ai direct » ; ids en petit mono avec états français « en veille »/« hors service » + dernier
+  modèle utilisé) ; phrase d'aide GROQ_API_KEY/OPENROUTER_API_KEY ; même style que les cartes
+  existantes (StatusChip/Separator/h4 uppercase).
+- Micro-correctif hors périmètre composants : tmp/test-gate.ts (artefact Task 23 backend) —
+  `catch (e)` unknown → `e instanceof Error ? e.message : String(e)` pour que `bunx tsc --noEmit`
+  passe à 0 erreur (fichier de test tmp, aucun impact runtime).
+- E2E navigateur (agent-browser, headless sans permission micro) sur http://localhost:3000, numéro
+  de test dédié 237699001235 : (a) clic 🎙️ → toast « Micro indisponible » + description 📎
+  EXACTS (vérifiés dans le DOM sonner) ; (b) sélection simulée d'un WAV (48 Ko, change event sur
+  l'input caché) → POST /simulate 200 → journal serveur {kind:"audio", body:{audioMime:"audio/wav",
+  audioChars:64060}} (base64 jamais journalisé ✓) → bulle transcript rechargée « Message vocal ·
+  47 Ko » (refreshTranscript, pas seulement l'optimiste) ; la transcription du sinus a été rejetée
+  par la barrière FR du relai (comportement Task 23 attendu — sine wave ≠ français, erreur loggée
+  proprement, HTTP 200) ; (c) mocks getUserMedia/MediaRecorder → état enregistrement vérifié : bouton
+  rouge + Square, badge « 0:10/0:20 / 2:00 » incrémental, aria-label dynamique « Arrêter et envoyer
+  le message vocal (0:10) », textarea désactivé ; arrêt → retour à l'état repos sans toast ni envoi
+  (blob vide) ; (d) carte « 🤖 Relais IA » affichée dans le panneau (Groq ⚪ + OpenRouter ⚪ + phrase
+  .env, ids masqués tant qu'OpenRouter n'est pas configuré). Captures VLM : tmp/qa-23c/01…03c (bulle
+  vocale+waveform conformes, enregistrement conforme, carte sobre sans chevauchement).
+- Nettoyage base : utilisateur de test 237699001235 supprimé (cascade messages/état) — résidu 0.
+- Qualité : bunx tsc --noEmit → 0 erreur ; bun run lint → 0 erreur ; dev.log sans erreur de
+  compilation pendant toute la session (serveur :3000 jamais relancé).
+
+Stage Summary:
+- Saisie vocale simulateur LIVRÉE : micro natif → WAV mono 16 kHz (encodeur RIFF maison, zéro
+  dépendance) + repli gracieux fichier audio quand le micro est indisponible (iframe/permission),
+  trombone polyvalent PDF+audio, bulles vocales riches (icône/waveform stable/durée/taille) rendues
+  à l'identique en optimiste ET en transcript rechargé.
+- Statut IA LIVRÉ dans le panneau Zernio : carte « 🤖 Relais IA » additive (miroir typé local,
+  facultatif) consommant le champ `ai` de GET /status — transcription Groq, LLM OpenRouter (comptes
+  d'états + ids + dernier modèle), dernière erreur tronquée, phrase d'aide .env. Vérifiée sur l'état
+  live (non configuré → deux puces « repli z-ai »/« z-ai direct »).
+- Fichiers modifiés : src/components/whatsapp/chat-input.tsx, chat-message.tsx, chat-simulator.tsx,
+  zernio-sandbox-panel.tsx (+ typage tmp/test-gate.ts). Décisions : durée des fichiers audio choisis
+  = inconnue (0 → omise dans la bulle, spec « si connue ») ; ids OpenRouter affichés uniquement
+  quand openRouter est configuré (sinon la ligne « non configuré » resterait ambiguë avec 10 ids) ;
+  barres du waveform dérivées de audioChars par modulo (rendu stable, anti-scintillement) ; envoi
+  du vocal < 1 s bloqué avec toast info.
+- Points vérifiés : tsc 0 erreur, lint 0 erreur, toast+fallback micro en iframe, envoi audio
+  end-to-end (simulate 200 + journal audioMime/audioChars), rendu optimiste ET transcript, état
+  enregistrement (badge/bouton rouge/textarea), carte Relais IA, nettoyage base test (0 résidu).
+
+---
+Task ID: 23-d
+Agent: QA E2E navigateur (vocal + relais IA)
+Task: Vérification navigateur du parcours vocal (micro, repli fichier, écho, dictée→CV, carte IA, non-régression)
+
+Work Log:
+- A1) GET / 200, page rendue (titre « CVDirect — Générateur de CV & Lettres de motivation via WhatsApp »),
+  AUCUNE erreur console/page ni écran blanc (`agent-browser errors` vide, console sans error/warn —
+  zéro souci d'hydration). Capture 23-d-01 (shell desktop 1280×900 : header, onglet « Bot WhatsApp »
+  visible, 3 étapes). VLM : rendu conforme.
+- A2) Guide « Comment ça marche » (bouton Guide) : 6 étapes ; l'étape « Ou tout faire via le bot
+  WhatsApp » cite « dictée vocale 🎤 (racontez votre parcours, l'IA rédige) » — confirmé par VLM
+  (citation exacte). Capture 23-d-02.
+- A3) Viewport 390×844 : scrollWidth == clientWidth == 390 → AUCUN débordement horizontal.
+  Capture 23-d-03.
+- B4) Connexion simulateur 237600000905 (indicatif Cameroun + local 600000905) → fenêtre de chat +
+  welcome 5 options. Barre de saisie : 4 commandes — liste, image, 📎 « Envoyer un fichier PDF ou
+  audio (6 Mo maximum) » (accept DOM = "application/pdf,audio/*" ✓ PDF ET audio), 🎙️ « Enregistrer
+  un message vocal (2 minutes maximum) ».
+- B5) « cv » → galerie 24 modèles (4 grilles d'aperçus + 4 listes) ; « sobre » → aperçu grand format
+  « Le modèle « Sobre » » + ✅ Continuer / 🔁 Changer ; clic Continuer (bulle « Bouton ») → étape mode.
+- B6) TROIS boutons de mode vérifiés (DOM + VLM) : « ✍️ Remplir ici | 📷 J'ai déjà mon CV |
+  🎙️ Décrire à la voix ». Capture 23-d-04.
+- B7) Clic « 🎙️ Décrire à la voix » → prompt de dictée exact : « Racontez-moi votre parcours dans
+  UN message vocal 🎙️ … Idéal 1 à 3 minutes … Je l'écoute, je structure et je rédige le CV — vous
+  n'avez rien à taper ! ». Capture 23-d-05.
+- B8) Clic 🎙️ en headless (micro non autorisé) → toast sonner « Micro indisponible » + description
+  « Utilisez le bouton 📎 pour choisir un fichier audio (MP3, WAV, OGG…). » — vérifié DANS LE DOM
+  (listitem sonner) ET visuellement par VLM (capture 23-d-06 ; 1re tentative trop tardive — toast
+  auto-dismissé — re-déclenché puis capture immédiate).
+- B9) Repli fichier : clic 📎 (installe le handler onchange du champ caché) puis upload
+  setInputFiles de tmp/voice-dictation-en.ogg (91 s, dictée anglaise) sur
+  input[accept='application/pdf,audio/*'] → bulle utilisateur « Message vocal · 251 Ko » (optimiste)
+  → POST /simulate 200 en 7,1 s → réponse bot : écho « 🎙️ J'ai entendu : « My name is Eric Barga,
+  I am a full stack web developer living in Duala Cameroon. My email is eric dot barga at gmail
+  dot com … » » + carte « J'ai lu votre CV 📄 Voici ce que j'ai retenu : 👤 Eric Barga 💼 Full Stack
+  Web Developer 🏢 2 expérience(s) 🎓 2 formation(s) ⚙️ 7 compétence(s) 🗣️ 3 langue(s) » + boutons
+  « ✅ C'est bon / ✏️ Compléter/Corriger ». Trace serveur : « [whatsapp/engine] vocal transcrit via
+  zai en 4346 ms (921 caractères) ». Captures 23-d-07 (bulle vocale + waveform + écho) et 23-d-08
+  (carte CV + boutons, VLM OK). NB : la transcription ANGLAISE du repli z-ai est acceptée (le rejet
+  propre « Je n'ai pas réussi à écouter ce vocal 😅 » ne vise que le français charabia — conforme
+  au contexte Task 23). Note technique QA : setInputFiles SANS clic préalable sur 📎 n'envoie rien
+  (le onchange du champ caché n'est installé qu'au clic bouton) — comportement nominal, invisible
+  pour l'utilisateur réel, aucun bug frontend.
+- B10) Clic « ✅ C'est bon » → étape photo (« Souhaitez-vous ajouter votre photo au CV ? 📸 »,
+  boutons 📷 Envoyer ma photo / ⏭️ Sans photo) ; « sans photo » tapé → génération → « Aperçu de
+  votre CV — page 1 » (PDF rendu dans le chat, contenu Eric Barga lisible — VLM) + boutons
+  ✅ Recevoir le PDF / ✏️ Modifier / ❌ Annuler. Capture 23-d-09. Clic « ✅ Recevoir le PDF » →
+  paiement : « Votre document est prêt 🎉 Choisissez votre formule : 📄 À l'unité — 2000 XAF /
+  🎁 Pack 2 documents — 3000 XAF / 📅 Forfait — 5000 XAF : 5 documents/30 jours » + 3 boutons
+  CV—2000 / Pack—3000 / Forfait—5000 + My-CoolPay — vérifié par texte DOM ET par analyse VLM de
+  la capture d'origine (preuve conservée dans tmp/vlm-23d-relay.json : « Votre document est prêt 🎉
+  Choisissez votre formule » + les 3 formules et boutons cités) ; la capture 23-d-10 a ensuite été
+  accidentellement écrasée par un doublon de l'aperçu CV (md5 identique à 23-d-09, doublon
+  supprimé) — rendu des options de paiement déjà couvert par 22-e-05. AUCUN paiement effectué
+  (0 transaction en base au nettoyage).
+- B11) Rechargement complet (reload) + retour onglet Bot WhatsApp → reconnexion AUTOMATIQUE via
+  localStorage (cvdirect:wa-phone=237600000905) → transcript intégralement restauré depuis la base :
+  « Message vocal · 251 Ko », écho « 🎙️ J'ai entendu… », carte « J'ai lu votre CV », aperçu CV,
+  options paiement (extract DOM lignes 104/108/112/140/152). Capture 23-d-11 — bulle vocale en tête
+  du viewport, visibilité confirmée géométriquement (top 20 → bottom 112 dans le conteneur 494 px).
+- C12) Panneau sandbox Zernio ouvert → carte « 🤖 RELAIS IA » : « Groq non configuré — repli z-ai » ⚪ /
+  « OpenRouter non configuré — z-ai direct » ⚪ / « Ajoutez GROQ_API_KEY et OPENROUTER_API_KEY dans
+  .env pour activer les fournisseurs externes. » — VLM : rendu propre, aucun chevauchement. État
+  ATTENDU confirmé (clés vides dans .env, vérifié sans exposition des valeurs). Capture 23-d-12.
+  Note environnement : ZERNIO_API_KEY également vide (purge plateforme récurrente, pré-documentée
+  en commentaire dans .env) → panneau « API non configurée » + « journalisation seule » dans dev.log —
+  sans impact sur le parcours vocal (simulateur local), hors périmètre, non corrigé (contrainte :
+  aucun fichier serveur modifié).
+- D13) dev.log 30 dernières lignes : 0 erreur ⨯/500 pendant la session ; sur 200 lignes, les 8
+  lignes « Error » antérieures proviennent des tests serveur Tasks 23-a/b/c (toutes AVANT la 1re
+  requête 237600000905 de cette session — échecs de transcription volontairement provoqués).
+  Traces attendues présentes : « [whatsapp/engine] vocal transcrit via zai en 4346 ms
+  (921 caractères). » + « POST /api/whatsapp/simulate 200 in 7.1s » + GET conversation 200.
+- D14) Bouton d'arrêt d'enregistrement : mocks getUserMedia/MediaRecorder injectés en page →
+  clic 🎙️ → état conforme : bouton ROUGE (classe bg-red-600) + icône Square, badge
+  « Enregistrement vocal — 0:11 / 2:00 » incrémental, aria-label dynamique « Arrêter et envoyer le
+  message vocal (0:05) », textarea désactivé (placeholder « ● Enregistrement vocal en cours… »).
+  Capture 23-d-13. Arrêt → retour repos SANS envoi (blob vide) ni toast — aucun POST /simulate
+  supplémentaire ; placeholder « Écrivez votre message… » restauré.
+- D15) Nettoyage : tmp/qa-23d/cleanup.ts (bun + Prisma) → utilisateur 237600000905 supprimé en
+  cascade (28 messages, 1 document, 0 transaction, 0 abonnement) ; résidu 0 utilisateur /
+  0 message ; tmp/qa-23d/dbcheck.ts → 0 utilisateur restant en base. Les 12 captures
+  audit-screenshots/23-d-01…13 (moins le doublon supprimé) constituent la preuve démo — les données
+  sont restées visibles dans le chat pendant toute la session (but démo), nettoyage final appliqué
+  au point 15 du plan.
+- Qualité : aucun fichier serveur modifié ; aucun commit ; serveur :3000 jamais relancé ;
+  navigateur fermé proprement à la fin.
+
+Stage Summary:
+- VERDICT : PASS — parcours vocal complet validé en navigateur de bout en bout : toast
+  « Micro indisponible » + repli 📎 (PDF ET audio), envoi du vocal 91 s → bulle « Message vocal »
+  avec waveform stable, écho « 🎙️ J'ai entendu : « My name is Eric… » », extraction IA → carte
+  « J'ai lu votre CV » (2 exp/2 form/7 comp/3 lang), confirmation → photo → génération → aperçu
+  PDF dans le chat → options de paiement (sans payer) ; persistance intégrale du transcript vocal
+  après rechargement complet ; carte « 🤖 Relais IA » (Groq ⚪ / OpenRouter ⚪ / phrase .env) dans
+  l'état attendu ; guide enrichi (dictée vocale) ; responsive 390 px sans débordement ; 0 erreur
+  console/hydration/serveur pendant la session (traces « vocal transcrit via zai » et simulate 200
+  présentes).
+- Captures : audit-screenshots/23-d-01 shell desktop, -02 guide dictée vocale, -03 responsive 390,
+  -04 trois boutons de mode, -05 prompt de dictée, -06 toast Micro indisponible, -07 bulle vocale
+  + écho, -08 carte CV + boutons, -09 aperçu PDF, -11 persistance après reload, -12 carte Relais IA,
+  -13 état enregistrement (bouton rouge + badge).
+- Points remarqués (non bloquants) : (1) capture « options de paiement » écrasée par un doublon de
+  l'aperçu CV lors d'un re-scroll — preuve visuelle conservée dans tmp/vlm-23d-relay.json (analyse
+  VLM de la capture d'origine) + extract DOM, et rendu déjà couvert par 22-e-05 ; (2) setInputFiles
+  sans clic 📎 préalable reste silencieux (handler onchange installé au clic) — nominal, sans
+  impact utilisateur ; (3) ZERNIO_API_KEY vide dans la sandbox (purge plateforme récurrente,
+  pré-documentée) → panneau Zernio « API non configurée », SANS lien avec Task 23, laissé en l'état
+  conformément aux contraintes ; (4) la barrière anti-charabia n'a pas été déclenchée ici car la
+  dictée de test est anglaise (acceptée par le repli z-ai) — le rejet propre du français charabia
+  reste couvert par les tests serveur 23-a/b/c.
+- Base laissée propre (0 utilisateur de test) ; aucune régression détectée sur le socle
+  (menu 5 options, galerie aperçus, confirmation template, flux paiement, guide, responsive).
+
+---
+Task ID: 23-a/23-a2/23-b/23-b2 (orchestrateur)
+Agent: Orchestrateur (relais IA + moteur vocal)
+Task: Transcription vocale Groq Whisper + relais 10 LLM gratuits OpenRouter + sublimation IA des textes/CV/lettres
+
+Work Log:
+- Exploration préalable : worklog (Tasks 19-22-e), zernio.ts EN ENTIER (downloadAttachment, parseZernioWebhook),
+  whatsapp/ai.ts, server/ai.ts, engine.ts (dispatch/processIncomingMessage/cv_mode/messages.ts/schemas.ts),
+  simulate route, frontend (chat-input/chat-simulator/whatsapp-api/types), skills ASR/TTS chargés.
+- Liste des 17 modèles OpenRouter :free vérifiée EN LIVE via GET /openrouter.ai/api/v1/models → sélection des
+  10 meilleurs pour le français (2 Nemotron massifs, Qwen 3.8, 2 Gemma 4, 2 Inkling, dots-3, lightning, ling).
+- NOUVEAU src/lib/server/ai-relay.ts : relais 3 capacités. CHAT = OpenRouter 10 modèles qui se relaient
+  (circuit breaker : 2 échecs → veille 5 min ; 404/400 modèle disparu → mort permanent ; si tous en veille,
+  veille levée ; budget global 70 s ; timeout/modèle 25 s ; headers HTTP-Referer/X-Title) → repli z-ai LLM
+  (retry unique si vide, contrat historique inchangé). VISION = 6 modèles vision-capables → z-ai VLM.
+  TRANSCRIPTION = 3 paliers : (1) Groq Whisper whisper-large-v3-turbo (multipart, GROQ_API_KEY) ;
+  (2) modèles omni gratuits OpenRouter (inkling/inkling-small, input_audio base64 wav/mp3, conversion ffmpeg) ;
+  (3) z-ai ASR + BARRIÈRE DE COHÉRENCE LLM (anti-charabia). relayStatus() pour diagnostic. Aucune clé loguée,
+  erreurs sanctifiées (sk-*** masqué).
+- Découvertes CRITIQUES mesurées en live sur le repli z-ai ASR : (a) le français sort en CHARABIA
+  (« Bonjour, Javad Ra'sh Rayden's aid Silvou plans a » — l'anglais est parfait) → barrière de cohérence
+  LLM obligatoire : parole cohérente FR/EN/mixte acceptée, charabia rejeté proprement (jamais de corruption
+  silencieuse ; en cas d'échec de la barrière elle-même → rejet conservateur) ; (b) formats réellement
+  acceptés : WAV et WebM SEULS (erreur API 400 mesurée, doc du skill fausse) → conversion ffmpeg WAV mono
+  16 kHz systématique ; (c) limite 30 s PAR FICHIER (« transcriptions文件时长限制为0-30秒 ») → découpage
+  en fenêtres de 25 s (seek précis après -i, plafond 24 chunks ≈ 10 min) ; (d) ffprobe via pipe retourne
+  « N/A » sur OGG (durée non seekable) → repli décodage ffmpeg + parse du time= final du stderr.
+- 23-a2 : whatsapp/ai.ts et server/ai.ts routés via le relais (complete/completeVision → relayComplete/
+  relayVision, signatures et contrats publics inchangés, plus de singleton ZAI dupliqué). NOUVELLE fonction
+  extractCvFromVoiceText : extraction CV depuis dictée (prompt dédié — ignore mots vides « euh/ben/voilà »,
+  sublime sans inventer, verbes d'action, chiffres conservés, dates relatives converties si certaines,
+  chronologie inverse, accroche 1re personne).
+- 23-b : messages.ts (WInMessage kind "audio" + audioBase64/audioMime, journal audioMime/audioChars — jamais
+  le base64), schemas.ts (enum mime audio 11 valeurs, base64 ≤ 6,5 M), zernio.ts (attachments type
+  audio|voice AVANT file, mime normalisé ;codecs retiré, whitelist), engine.ts : BUTTONS.modeVoice + 3e bouton
+  « 🎙️ Décrire à la voix » (cvModeButtons), VOICE_DICTATION_PROMPT (1-3 min : formations/expériences/compétences/
+  coordonnées), substitution dans processIncomingMessage (transcription AVANT dispatch → kind text → TOUTES
+  les étapes acceptent la voix sans changement), DispatchInput.voiceTranscript additif, branche dictée dans
+  cv_mode/cv_identity (≥ 80 chars → extractCvFromVoiceText → cv_confirm comme la photo ; échec → repli texte),
+  écho 🎙️ « J'ai entendu : « … » » (aplati, 280 chars max) TOUJOURS en tête des réponses, message d'échec poli
+  (transcription impossible ≠ crash). Statut IA additif dans GET /api/whatsapp/zernio/status (champ ai).
+- 23-b2 : tests E2E scripts tmp/ — test-relay.ts (chat+ASR ok), test-gate.ts, test-voice-e2e.ts (parcours
+  COMPLET : « cv » → « sobre » → « continuer » → vocal OGG 91 s format WhatsApp → transcription 9 s → écho +
+  « J'ai lu votre CV 📄 » + boutons → base cv_confirm + fullName Eric + journal kind=audio sans base64 :
+  TOUS PASS), test-voice-extra.ts (charabia FR rejeté proprement SANS corruption ; vocal anglais court à
+  l'accueil → écho + substitution ; extractCvFromVoiceText sur transcription FR : nom/email/2 exp/7 comp/
+  3 langues + accroche sublimée sans mots vides : TOUS PASS). Vocaux de test générés via TTS z-ai (voix jam).
+- .env (clés IA vides = repli z-ai ; ZERNIO_API_KEY PERDUE par la purge plateforme — commentaire explicite)
+  + .env.example documenté (GROQ_API_KEY/OPENROUTER_API_KEY/OPENROUTER_MODELS).
+- Sub-agents : 23-c (frontend micro MediaRecorder→WAV 16 kHz mono ~45 l. sans dépendance, toast+repli fichier
+  si micro absent, trombone PDF+audio, bulle vocale waveform stable, carte Relais IA) et 23-d (QA navigateur
+  PASS, 12 captures, base nettoyée) — sections détaillées ci-dessus.
+- Qualité : bunx tsc --noEmit 0 erreur ; bun run lint 0 erreur ; dev.log sans erreur runtime.
+
+Stage Summary:
+- FONCTIONNALITÉS LIVRÉES : (1) vocaux acceptés PARTOUT dans le parcours WhatsApp (répondre à voix haute à
+  toute étape : identité, accroche, offre d'emploi, points forts…) avec écho vérifiable ; (2) mode « Décrire
+  à la voix » : dictée 1-3 min → CV structuré sublimé (même confirmation que la photo) ; (3) relais LLM
+  10 modèles gratuits OpenRouter avec rotation/circuit breaker → z-ai (rédaction lettres, demandes,
+  extraction, amélioration web /api/ai/*) ; (4) transcription Groq Whisper prioritaire + 2 replis ; (5)
+  diagnostic temps réel (carte IA + champ status).
+- ARCHITECTURE : dégradation gracieuse à 3 niveaux — avec GROQ+OPENROUTER (cible production) tout passe
+  par les fournisseurs demandés ; avec une seule clé, le palier correspondant s'active ; sans clé, z-ai
+  prend le relais (charabia vocal français rejeté proprement plutôt que corrompu).
+- E2E : 100 % PASS (scripts serveur + QA navigateur) — la seule limite sandbox est l'absence de GROQ_API_KEY
+  pour le français vocal (comportement : message poli d'échec, documenté).
+- CLÉS ATTENDUES de l'utilisateur : GROQ_API_KEY (console.groq.com) et OPENROUTER_API_KEY (openrouter.ai)
+  à renseigner dans .env local + Vercel ; ZERNIO_API_KEY à re-coller (perdue par purge plateforme).

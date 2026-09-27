@@ -1,53 +1,22 @@
 // ============================================================
-// CVDirect — Module IA (z-ai-web-dev-sdk, SERVEUR UNIQUEMENT)
+// CVDirect — Module IA (SERVEUR UNIQUEMENT)
 // Génération de lettres de motivation, d'accroches de CV et
-// amélioration de textes. Instance singleton réutilisée, relance
-// unique en cas de réponse vide, sorties plafonnées.
+// amélioration de textes. Passent désormais toutes par le RELAI
+// multi-fournisseurs (ai-relay.ts : OpenRouter — 10 modèles
+// gratuits qui se relaient → repli z-ai-web-dev-sdk). Sorties
+// plafonnées, contrat des fonctions publiques inchangé.
 // ============================================================
 
-import ZAI from "z-ai-web-dev-sdk";
+import { relayComplete } from "@/lib/server/ai-relay";
 import type {
   AiCoverLetterRequest,
   AiCvSummaryRequest,
   AiImproveTextRequest,
 } from "@/lib/validators";
 
-type ZaiClient = Awaited<ReturnType<typeof ZAI.create>>;
-
-let zaiPromise: Promise<ZaiClient> | null = null;
-
-/** Instance ZAI partagée (créée une seule fois par processus). */
-async function getZai(): Promise<ZaiClient> {
-  if (!zaiPromise) {
-    zaiPromise = ZAI.create();
-  }
-  return zaiPromise;
-}
-
-/** Appel LLM brut avec une relance en cas de réponse vide. */
+/** Appel LLM via le relais (OpenRouter → z-ai). */
 async function complete(system: string, user: string): Promise<string> {
-  const zai = await getZai();
-
-  const ask = async (): Promise<string> => {
-    const completion = await zai.chat.completions.create({
-      messages: [
-        { role: "assistant", content: system },
-        { role: "user", content: user },
-      ],
-      thinking: { type: "disabled" },
-    });
-    return (completion.choices[0]?.message?.content ?? "").trim();
-  };
-
-  let text = await ask();
-  if (text.length === 0) {
-    await new Promise((resolve) => setTimeout(resolve, 800));
-    text = await ask();
-  }
-  if (text.length === 0) {
-    throw new Error("Réponse IA vide");
-  }
-  return text;
+  return relayComplete(system, user);
 }
 
 /** Coupe proprement un texte généré (garde-fou anti-dérive). */
