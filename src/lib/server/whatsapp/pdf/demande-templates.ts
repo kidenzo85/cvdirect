@@ -44,6 +44,7 @@ import {
   type WDemandeTemplate,
   wrapLines,
 } from "../pdf";
+import { pdfLabel } from "./labels";
 
 // ------------------------------------------------------------
 // Données d'une demande d'emploi (miroir de WDocument.structuredData)
@@ -119,7 +120,7 @@ export function renderDemandeAdministrative(doc: PDFDocument, fonts: EmbeddedFon
 
   // ---- Bloc expéditeur (haut gauche) : nom gras + coordonnées
   const senderLines = [
-    data.applicantName !== "" ? data.applicantName : "Le Demandeur",
+    data.applicantName !== "" ? data.applicantName : pdfLabel("Le Demandeur"),
     data.address,
     [data.phone, data.email].filter((part) => part !== "").join(" • "),
   ].filter((part) => part !== "");
@@ -140,7 +141,7 @@ export function renderDemandeAdministrative(doc: PDFDocument, fonts: EmbeddedFon
 
   // ---- Destinataire protocolaire (bloc droit, « À Monsieur… / Entreprise »)
   const recipientLines = [
-    data.recipient !== "" ? `À ${data.recipient}` : "À Monsieur le Directeur",
+    data.recipient !== "" ? `À ${data.recipient}` : pdfLabel("À Monsieur le Directeur"),
     data.company,
   ].filter((part) => part !== "");
   recipientLines.forEach((line, index) => {
@@ -158,9 +159,9 @@ export function renderDemandeAdministrative(doc: PDFDocument, fonts: EmbeddedFon
   const objet = data.objet !== ""
     ? data.objet
     : data.position !== ""
-      ? `Demande d'emploi — Poste de ${data.position}`
-      : "Demande d'emploi";
-  const objetLines = wrapLines(`Objet : ${objet}`, fonts.serifBold, 11.5, width);
+      ? `${pdfLabel("Demande d'emploi")} — Poste de ${data.position}`
+      : pdfLabel("Demande d'emploi");
+  const objetLines = wrapLines(`${pdfLabel("Objet : ")}${objet}`, fonts.serifBold, 11.5, width);
   for (const line of objetLines) {
     w.ensure(18);
     if (line !== "") {
@@ -173,7 +174,7 @@ export function renderDemandeAdministrative(doc: PDFDocument, fonts: EmbeddedFon
 
   // ---- Pièces jointes (mention discrète sous l'objet)
   const attachments = data.attachments !== "" ? data.attachments : DEFAULT_DEMANDE_ATTACHMENTS;
-  w.drawLines(wrapLines(`Pièces jointes : ${attachments}`, fonts.serif, 9, width).slice(0, 2), x, width, {
+  w.drawLines(wrapLines(`${pdfLabel("Pièces jointes : ")}${attachments}`, fonts.serif, 9, width).slice(0, 2), x, width, {
     font: fonts.serif,
     size: 9,
     color: GRAY600,
@@ -206,7 +207,7 @@ export function renderDemandeAdministrative(doc: PDFDocument, fonts: EmbeddedFon
   w.advance(34);
 
   // ---- Signature (bloc droit)
-  const signature = data.applicantName !== "" ? data.applicantName : "Le Demandeur";
+  const signature = data.applicantName !== "" ? data.applicantName : pdfLabel("Le Demandeur");
   w.drawLines([signature], x, width, { font: fonts.serifBold, size: 11, color: INK, align: "right", lineHeight: 15 });
   w.drawLines(["(Le postulant)"], x, width, { font: fonts.serif, size: 8.5, color: GRAY400, align: "right", lineHeight: 12 });
 
@@ -254,8 +255,8 @@ function demandeDateLine(data: DemandeData): string {
 /** Objet protocolaire avec repli sur le poste recherché. */
 function demandeObjet(data: DemandeData): string {
   if (data.objet !== "") return data.objet;
-  if (data.position !== "") return `Demande d'emploi — Poste de ${data.position}`;
-  return "Demande d'emploi";
+  if (data.position !== "") return `${pdfLabel("Demande d'emploi")} — Poste de ${data.position}`;
+  return pdfLabel("Demande d'emploi");
 }
 
 /** Adresse affichable : évite de répéter une ville déjà portée par l'adresse. */
@@ -283,7 +284,7 @@ function drawSenderBlock(
   maxWidth: number,
   options: { font: PDFFont; boldFont: PDFFont; nameSize: number; lineSize: number },
 ): void {
-  const name = data.applicantName !== "" ? data.applicantName : "Le Demandeur";
+  const name = data.applicantName !== "" ? data.applicantName : pdfLabel("Le Demandeur");
   w.drawLines(wrapBounded(name, options.boldFont, options.nameSize, maxWidth, 2), x, maxWidth, {
     font: options.boldFont,
     size: options.nameSize,
@@ -314,7 +315,7 @@ function drawRecipientBlock(
   options: { font: PDFFont; boldFont: PDFFont; size: number; align?: "left" | "right" | "center" },
 ): void {
   const lines = [
-    data.recipient !== "" ? `À ${data.recipient}` : "À Monsieur le Directeur",
+    data.recipient !== "" ? `À ${data.recipient}` : pdfLabel("À Monsieur le Directeur"),
     data.company,
   ].filter((part) => part !== "");
   lines.forEach((line, index) => {
@@ -486,7 +487,7 @@ function drawDemandeSignature(
   options: { font: PDFFont; boldFont: PDFFont; size: number; align?: "left" | "right" | "center"; mention?: string },
 ): void {
   w.advance(30);
-  const signature = data.applicantName !== "" ? data.applicantName : "Le Demandeur";
+  const signature = data.applicantName !== "" ? data.applicantName : pdfLabel("Le Demandeur");
   w.drawLines(wrapBounded(signature, options.boldFont, options.size + 0.5, width, 1), x, width, {
     font: options.boldFont,
     size: options.size + 0.5,
@@ -517,10 +518,10 @@ export function renderDemandeModerne(doc: PDFDocument, fonts: EmbeddedFonts, raw
 
   // ---- Bandeau horizontal discret : nom à gauche, intitulé espacé à droite
   page.drawRectangle({ x: 0, y: A4_HEIGHT - BAND, width: A4_WIDTH, height: BAND, color: EMERALD });
-  const bandLabel = spacedUpper("Demande d'emploi");
+  const bandLabel = spacedUpper(pdfLabel("Demande d'emploi"));
   const labelWidth = fonts.sans.widthOfTextAtSize(bandLabel, 9);
   const bandName = fitOneLine(
-    data.applicantName !== "" ? data.applicantName : "Le Demandeur",
+    data.applicantName !== "" ? data.applicantName : pdfLabel("Le Demandeur"),
     fonts.sansBold,
     12,
     A4_WIDTH - 96 - labelWidth - 18,
@@ -559,7 +560,7 @@ export function renderDemandeModerne(doc: PDFDocument, fonts: EmbeddedFonts, raw
   w.advance(18);
 
   // ---- Objet sansBold + filet émeraude 2 pt
-  const objetLines = wrapLines(`Objet : ${demandeObjet(data)}`, fonts.sansBold, 11.5, width);
+  const objetLines = wrapLines(`${pdfLabel("Objet : ")}${demandeObjet(data)}`, fonts.sansBold, 11.5, width);
   objetLines.forEach((line, index) => {
     w.ensure(16.5);
     const baseline = A4_HEIGHT - w.y - 11.5;
@@ -572,7 +573,7 @@ export function renderDemandeModerne(doc: PDFDocument, fonts: EmbeddedFonts, raw
 
   // ---- Pièces jointes en petit gris (si fournies)
   if (data.attachments !== "") {
-    w.drawLines(wrapBounded(`Pièces jointes : ${data.attachments}`, fonts.sans, 8.5, width, 2), x, width, {
+    w.drawLines(wrapBounded(`${pdfLabel("Pièces jointes : ")}${data.attachments}`, fonts.sans, 8.5, width, 2), x, width, {
       font: fonts.sans,
       size: 8.5,
       color: GRAY500,
@@ -614,7 +615,7 @@ export function renderDemandeSobre(doc: PDFDocument, fonts: EmbeddedFonts, raw: 
   w.advance(24);
 
   // ---- Objet + unique filet GRAY300 horizontal
-  const objetLines = wrapLines(`Objet : ${demandeObjet(data)}`, fonts.serifBold, 11, width);
+  const objetLines = wrapLines(`${pdfLabel("Objet : ")}${demandeObjet(data)}`, fonts.serifBold, 11, width);
   objetLines.forEach((line) => {
     w.ensure(16);
     const baseline = A4_HEIGHT - w.y - 11;
@@ -628,7 +629,7 @@ export function renderDemandeSobre(doc: PDFDocument, fonts: EmbeddedFonts, raw: 
 
   // ---- Pièces jointes discrètes (si fournies)
   if (data.attachments !== "") {
-    w.drawLines(wrapBounded(`Pièces jointes : ${data.attachments}`, fonts.serif, 9, width, 2), x, width, {
+    w.drawLines(wrapBounded(`${pdfLabel("Pièces jointes : ")}${data.attachments}`, fonts.serif, 9, width, 2), x, width, {
       font: fonts.serif,
       size: 9,
       color: GRAY600,
@@ -666,7 +667,7 @@ export function renderDemandePercutante(doc: PDFDocument, fonts: EmbeddedFonts, 
   w.advance(20);
 
   // ---- Objet sansBold 12 + double barre orange (courte épaisse + longue fine)
-  const objetLines = wrapLines(`Objet : ${demandeObjet(data)}`, fonts.sansBold, 12, width);
+  const objetLines = wrapLines(`${pdfLabel("Objet : ")}${demandeObjet(data)}`, fonts.sansBold, 12, width);
   objetLines.forEach((line, index) => {
     w.ensure(17);
     const baseline = A4_HEIGHT - w.y - 12;
@@ -687,7 +688,7 @@ export function renderDemandePercutante(doc: PDFDocument, fonts: EmbeddedFonts, 
       background: ORANGE_SOFT,
       border: ORANGE,
       borderWidth: 1,
-      title: spacedUpper("Mes atouts"),
+      title: spacedUpper(pdfLabel("Mes atouts")),
       titleColor: ORANGE,
       bulletColor: ORANGE,
     });
@@ -696,7 +697,7 @@ export function renderDemandePercutante(doc: PDFDocument, fonts: EmbeddedFonts, 
 
   // ---- Pièces jointes (si fournies)
   if (data.attachments !== "") {
-    w.drawLines(wrapBounded(`Pièces jointes : ${data.attachments}`, fonts.sans, 8.5, width, 2), x, width, {
+    w.drawLines(wrapBounded(`${pdfLabel("Pièces jointes : ")}${data.attachments}`, fonts.sans, 8.5, width, 2), x, width, {
       font: fonts.sans,
       size: 8.5,
       color: GRAY500,
@@ -726,7 +727,7 @@ export function renderDemandeDebutant(doc: PDFDocument, fonts: EmbeddedFonts, ra
   const width = w.contentWidth;
 
   // ---- En-tête : nom sansBold 13 + coordonnées compactes
-  w.drawLines(wrapBounded(data.applicantName !== "" ? data.applicantName : "Le Demandeur", fonts.sansBold, 13, width * 0.62, 1), x, width, {
+  w.drawLines(wrapBounded(data.applicantName !== "" ? data.applicantName : pdfLabel("Le Demandeur"), fonts.sansBold, 13, width * 0.62, 1), x, width, {
     font: fonts.sansBold,
     size: 13,
     color: INK,
@@ -748,7 +749,7 @@ export function renderDemandeDebutant(doc: PDFDocument, fonts: EmbeddedFonts, ra
   w.advance(20);
 
   // ---- Objet + soulignement double vert (trait épais court + fin long)
-  const objetLines = wrapLines(`Objet : ${demandeObjet(data)}`, fonts.sansBold, 11.5, width);
+  const objetLines = wrapLines(`${pdfLabel("Objet : ")}${demandeObjet(data)}`, fonts.sansBold, 11.5, width);
   objetLines.forEach((line, index) => {
     w.ensure(17);
     const baseline = A4_HEIGHT - w.y - 11.5;
@@ -765,7 +766,7 @@ export function renderDemandeDebutant(doc: PDFDocument, fonts: EmbeddedFonts, ra
 
   // ---- Pièces jointes (si fournies)
   if (data.attachments !== "") {
-    w.drawLines(wrapBounded(`Pièces jointes : ${data.attachments}`, fonts.sans, 8.5, width, 2), x, width, {
+    w.drawLines(wrapBounded(`${pdfLabel("Pièces jointes : ")}${data.attachments}`, fonts.sans, 8.5, width, 2), x, width, {
       font: fonts.sans,
       size: 8.5,
       color: GRAY500,
@@ -820,10 +821,10 @@ export function renderDemandeCadre(doc: PDFDocument, fonts: EmbeddedFonts, raw: 
   // ---- Bandeau charbon + filet or sous le bandeau
   page.drawRectangle({ x: 0, y: A4_HEIGHT - BAND, width: A4_WIDTH, height: BAND, color: CHARCOAL });
   page.drawRectangle({ x: 0, y: A4_HEIGHT - BAND - 2, width: A4_WIDTH, height: 2, color: GOLD });
-  const bandLabel = spacedUpper("Demande d'emploi");
+  const bandLabel = spacedUpper(pdfLabel("Demande d'emploi"));
   const labelWidth = fonts.sans.widthOfTextAtSize(bandLabel, 8.5);
   const bandName = fitOneLine(
-    data.applicantName !== "" ? data.applicantName : "Le Demandeur",
+    data.applicantName !== "" ? data.applicantName : pdfLabel("Le Demandeur"),
     fonts.sansBold,
     13,
     A4_WIDTH - 104 - labelWidth - 18,
@@ -861,7 +862,7 @@ export function renderDemandeCadre(doc: PDFDocument, fonts: EmbeddedFonts, raw: 
   w.advance(22);
 
   // ---- Objet : petit carré or devant l'intitulé
-  const objetLines = wrapLines(`Objet : ${demandeObjet(data)}`, fonts.serifBold, 11.5, width - 16);
+  const objetLines = wrapLines(`${pdfLabel("Objet : ")}${demandeObjet(data)}`, fonts.serifBold, 11.5, width - 16);
   objetLines.forEach((line, index) => {
     w.ensure(16.5);
     const baseline = A4_HEIGHT - w.y - 11.5;
@@ -881,7 +882,7 @@ export function renderDemandeCadre(doc: PDFDocument, fonts: EmbeddedFonts, raw: 
       background: WHITE,
       border: CHARCOAL,
       borderWidth: 0.8,
-      title: spacedUpper("Atouts déterminants"),
+      title: spacedUpper(pdfLabel("Atouts déterminants")),
       titleColor: GOLD,
       bulletColor: GOLD,
       itemFont: fonts.serif,
@@ -891,7 +892,7 @@ export function renderDemandeCadre(doc: PDFDocument, fonts: EmbeddedFonts, raw: 
 
   // ---- Pièces jointes (si fournies)
   if (data.attachments !== "") {
-    w.drawLines(wrapBounded(`Pièces jointes : ${data.attachments}`, fonts.serif, 9, width, 2), x, width, {
+    w.drawLines(wrapBounded(`${pdfLabel("Pièces jointes : ")}${data.attachments}`, fonts.serif, 9, width, 2), x, width, {
       font: fonts.serif,
       size: 9,
       color: GRAY600,
@@ -944,7 +945,7 @@ export function renderDemandeFonctionPublique(doc: PDFDocument, fonts: EmbeddedF
   w.advance(28);
 
   // ---- Objet en MAJUSCULES souligné
-  const objetUpper = `Objet : ${demandeObjet(data)}`.toUpperCase();
+  const objetUpper = `${pdfLabel("Objet : ")}${demandeObjet(data)}`.toUpperCase();
   const objetLines = wrapLines(objetUpper, fonts.serifBold, 11.5, width);
   objetLines.forEach((line) => {
     w.ensure(18);
@@ -968,7 +969,7 @@ export function renderDemandeFonctionPublique(doc: PDFDocument, fonts: EmbeddedF
   // ---- Mention des pièces jointes, centrée en petit
   if (data.attachments !== "") {
     w.advance(12);
-    w.drawLines(wrapBounded(`Pièces jointes : ${data.attachments}`, fonts.serif, 9, width * 0.82, 2), x + width * 0.09, width * 0.82, {
+    w.drawLines(wrapBounded(`${pdfLabel("Pièces jointes : ")}${data.attachments}`, fonts.serif, 9, width * 0.82, 2), x + width * 0.09, width * 0.82, {
       font: fonts.serif,
       size: 9,
       color: GRAY600,
@@ -980,7 +981,7 @@ export function renderDemandeFonctionPublique(doc: PDFDocument, fonts: EmbeddedF
   // ---- Signature précédée de « (Le postulant) », centré-droit
   w.advance(24);
   w.drawLines(["(Le postulant)"], x, width, { font: fonts.serif, size: 8.5, color: GRAY500, align: "right", lineHeight: 12 });
-  const signature = data.applicantName !== "" ? data.applicantName : "Le Demandeur";
+  const signature = data.applicantName !== "" ? data.applicantName : pdfLabel("Le Demandeur");
   w.drawLines(wrapBounded(signature, fonts.serifBold, 11, width, 1), x, width, {
     font: fonts.serifBold,
     size: 11,
@@ -1003,10 +1004,10 @@ export function renderDemandeStage(doc: PDFDocument, fonts: EmbeddedFonts, raw: 
 
   // ---- En-tête centré : intitulé protocolaire espacé vert (aligné sur
   // l'objet réel : « DEMANDE DE STAGE » pour une demande de stage) + nom + coordonnées
-  const headerLabel = spacedUpper(/stage/i.test(demandeObjet(data)) ? "Demande de stage" : "Demande d'emploi");
+  const headerLabel = spacedUpper(/stage/i.test(demandeObjet(data)) ? pdfLabel("Demande de stage") : pdfLabel("Demande d'emploi"));
   w.drawLines([headerLabel], x, width, { font: fonts.sansBold, size: 8, color: GREEN, align: "center", lineHeight: 11 });
   w.advance(5);
-  w.drawLines(wrapBounded(data.applicantName !== "" ? data.applicantName : "Le Demandeur", fonts.sansBold, 13, width, 1), x, width, {
+  w.drawLines(wrapBounded(data.applicantName !== "" ? data.applicantName : pdfLabel("Le Demandeur"), fonts.sansBold, 13, width, 1), x, width, {
     font: fonts.sansBold,
     size: 13,
     color: INK,
@@ -1043,7 +1044,7 @@ export function renderDemandeStage(doc: PDFDocument, fonts: EmbeddedFonts, raw: 
   w.advance(20);
 
   // ---- Objet souligné (protocole standard)
-  const objetLines = wrapLines(`Objet : ${demandeObjet(data)}`, fonts.sansBold, 11.5, width);
+  const objetLines = wrapLines(`${pdfLabel("Objet : ")}${demandeObjet(data)}`, fonts.sansBold, 11.5, width);
   objetLines.forEach((line) => {
     w.ensure(17);
     const baseline = A4_HEIGHT - w.y - 11.5;
@@ -1057,7 +1058,7 @@ export function renderDemandeStage(doc: PDFDocument, fonts: EmbeddedFonts, raw: 
 
   // ---- Pièces jointes (données telles quelles)
   if (data.attachments !== "") {
-    w.drawLines(wrapBounded(`Pièces jointes : ${data.attachments}`, fonts.sans, 8.5, width, 2), x, width, {
+    w.drawLines(wrapBounded(`${pdfLabel("Pièces jointes : ")}${data.attachments}`, fonts.sans, 8.5, width, 2), x, width, {
       font: fonts.sans,
       size: 8.5,
       color: GRAY500,
@@ -1087,7 +1088,7 @@ export function renderDemandeSpontanee(doc: PDFDocument, fonts: EmbeddedFonts, r
   const width = w.contentWidth;
 
   // ---- Bloc expéditeur avec trait vertical émeraude (signature visuelle)
-  const senderName = data.applicantName !== "" ? data.applicantName : "Le Demandeur";
+  const senderName = data.applicantName !== "" ? data.applicantName : pdfLabel("Le Demandeur");
   const senderDetails = [
     ...wrapBounded(data.address, fonts.serif, 9.5, width - 14, 2),
     ...wrapBounded([data.phone, data.email].filter((part) => part !== "").join(" • "), fonts.serif, 9.5, width - 14, 1),
@@ -1112,7 +1113,7 @@ export function renderDemandeSpontanee(doc: PDFDocument, fonts: EmbeddedFonts, r
   w.advance(24);
 
   // ---- Objet avec pastille émeraude pleine
-  const objetLines = wrapLines(`Objet : ${demandeObjet(data)}`, fonts.serifBold, 11.5, width - 16);
+  const objetLines = wrapLines(`${pdfLabel("Objet : ")}${demandeObjet(data)}`, fonts.serifBold, 11.5, width - 16);
   objetLines.forEach((line, index) => {
     w.ensure(17);
     const baseline = A4_HEIGHT - w.y - 11.5;
@@ -1128,7 +1129,7 @@ export function renderDemandeSpontanee(doc: PDFDocument, fonts: EmbeddedFonts, r
 
   // ---- Pièces jointes (si fournies)
   if (data.attachments !== "") {
-    w.drawLines(wrapBounded(`Pièces jointes : ${data.attachments}`, fonts.serif, 9, width, 2), x, width, {
+    w.drawLines(wrapBounded(`${pdfLabel("Pièces jointes : ")}${data.attachments}`, fonts.serif, 9, width, 2), x, width, {
       font: fonts.serif,
       size: 9,
       color: GRAY600,
@@ -1183,9 +1184,9 @@ export function renderDemandeRelance(doc: PDFDocument, fonts: EmbeddedFonts, raw
 
   // ---- Encadré « RÉFÉRENCE » : rappel factuel du dossier relancé
   const referenceRows = [
-    { label: "Objet : ", value: demandeObjet(data) },
-    { label: "Poste : ", value: data.position },
-    { label: "Société ciblée : ", value: data.company },
+    { label: pdfLabel("Objet : "), value: demandeObjet(data) },
+    { label: pdfLabel("Poste : "), value: data.position },
+    { label: pdfLabel("Société ciblée : "), value: data.company },
   ].filter((row) => row.value !== "");
   if (referenceRows.length > 0) {
     const PAD = 8;
@@ -1201,7 +1202,7 @@ export function renderDemandeRelance(doc: PDFDocument, fonts: EmbeddedFonts, raw
     w.ensure(boxHeight);
     const boxTop = w.y;
     w.page.drawRectangle({ x, y: A4_HEIGHT - boxTop - boxHeight, width, height: boxHeight, color: GRAY100 });
-    w.page.drawText(spacedUpper("Référence"), {
+    w.page.drawText(spacedUpper(pdfLabel("Référence")), {
       x: innerX,
       y: A4_HEIGHT - boxTop - PAD - 8,
       size: 8,
@@ -1224,7 +1225,7 @@ export function renderDemandeRelance(doc: PDFDocument, fonts: EmbeddedFonts, raw
 
   // ---- Pièces jointes (si fournies) — contraste renforcé (audit VLM)
   if (data.attachments !== "") {
-    w.drawLines(wrapBounded(`Pièces jointes : ${data.attachments}`, fonts.sans, 8.5, width, 2), x, width, {
+    w.drawLines(wrapBounded(`${pdfLabel("Pièces jointes : ")}${data.attachments}`, fonts.sans, 8.5, width, 2), x, width, {
       font: fonts.sans,
       size: 8.5,
       color: GRAY600,

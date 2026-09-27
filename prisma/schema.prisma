@@ -130,6 +130,11 @@ model WConversationState {
   user      WUser    @relation(fields: [userId], references: [id], onDelete: Cascade)
   /// Étape courante du parcours (welcome, cv_template, cv_identity…)
   step      String   @default("welcome")
+  /// Langue de conversation détectée chez l'utilisateur (Task 24) :
+  /// le bot répond, et génère les libellés du document, dans cette
+  /// langue. Détection automatique sur chaque message (texte ou vocal
+  /// transcrit) — voir src/lib/server/whatsapp/i18n.ts.
+  lang      String   @default("fr")
   /// Données partielles du parcours en cours (Json libre, fourni par le code)
   context   Json
   updatedAt DateTime @updatedAt

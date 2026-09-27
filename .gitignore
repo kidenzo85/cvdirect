@@ -17,6 +17,9 @@ next-env.d.ts
 # Base de données locale (données runtime)
 db/*.db
 db/*.db-journal
+# Maître .env (secret — restauré par scripts/env-guard.sh)
+db/env.master
+db/env-guard.log
 
 # Logs
 dev.log

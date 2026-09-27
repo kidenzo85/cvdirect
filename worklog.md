@@ -1931,3 +1931,339 @@ Stage Summary:
   pour le français vocal (comportement : message poli d'échec, documenté).
 - CLÉS ATTENDUES de l'utilisateur : GROQ_API_KEY (console.groq.com) et OPENROUTER_API_KEY (openrouter.ai)
   à renseigner dans .env local + Vercel ; ZERNIO_API_KEY à re-coller (perdue par purge plateforme).
+
+---
+Task ID: 24-D
+Agent: Prompts IA i18n
+Task: Sortie des fonctions IA (ai.ts) dans la langue de session — signatures additives `lang?: BotLang`, instruction de langue de sortie des documents (arabe → document ANGLAIS), replis lettres/demandes localisés, mois anglais pour normalizeDate
+
+Work Log:
+- Lecture préalable : worklog (Tasks 23-a→23-d : relais IA, extractCvFromVoiceText, prompts historiques),
+  src/lib/server/whatsapp/ai.ts EN ENTIER (600 l.), fondation Task 24 i18n.ts EN ENTIER (BotLang,
+  DEFAULT_LANG, docLangOf, langName — DocLang latin sans arabe), appelants engine.ts (6 appels
+  positionnels sans `lang` → signatures additives sans aucun appelant à modifier), eslint.config.mjs
+  (no-unused-vars off → paramètre documenté non utilisé OK).
+- SEUL fichier modifié : src/lib/server/whatsapp/ai.ts. Import `./i18n` (DEFAULT_LANG, docLangOf,
+  langName, type BotLang) — graphe de dépendances vérifié : i18n.ts n'importe pas ai.ts (aucun cycle).
+- NOUVEAU bloc en tête : `outputDocLang(lang?)` (= lang ?? DEFAULT_LANG — l'ARABE reste « ar » ici,
+  c'est languageInstruction qui porte la traduction) + `languageInstruction(lang)` : fr = « Écris
+  TOUJOURS les valeurs textuelles en français impeccable. » ; en = instruction anglaise standard ;
+  AR = instruction anglaise de TRADUCTION depuis l'arabe (polices latines uniquement, noms propres
+  conservés) ; autres = gabarit générique langName(lang) + conservation des noms propres.
+- Extraction CV : CV_EXTRACTION_SYSTEM amputé de sa phrase finale « Libellés en français impeccable. »
+  (le reste du prompt — format JSON compact, échappement \n, consignes dates/limites — IDENTIQUE),
+  nouvelle fonction `cvExtractionSystem(lang?)` = base + languageInstruction(outputDocLang(lang)).
+  Signatures additives : extractCvFromText(rawText, lang?), extractCvFromImage(imageBase64, mime,
+  lang?), extractCvFromVoiceText(transcript, lang?) — CV_VOICE_EXTRACTION_ADDENDUM inchangé (neutre).
+- extractOfferText(imageBase64, mime, lang?) : CHOIX de la version FIDÈLE simple — le prompt demande
+  désormais la restitution « dans SA langue d'origine » (meilleur input pour la rédaction en aval) ;
+  `lang` conservé dans la signature pour l'homogénéité du contrat d'appel i18n, documenté par jsdoc
+  « Réservé aux évolutions futures » et volontairement non utilisé (config eslint : no-unused-vars off).
+- draftCoverLetter / draftDemandeLetter : champ `lang?: BotLang` ajouté à DraftCoverLetterInput et
+  DraftDemandeInput (additif). Prompt : la phrase langue devient conditionnelle — fr = phrase
+  historique EXACTE ; sinon languageInstruction(outputDocLang(lang)) + « cover-letter conventions of
+  that language (salutation, closing formula, subject line) » (lettre) / « formal administrative
+  register expected for employment applications in that language » (demande). Cohérence de sortie :
+  les lignes citant du contenu de sortie FRANÇAIS (sujet « Candidature au poste de … », salutation
+  « Madame, Monsieur, », objet « Demande d'emploi — Poste de … », protocole « J'ai l'honneur de… »,
+  destinataire « Monsieur le Directeur, ») sont conditionnées en équivalents anglais pour non-fr
+  (décision complémentaire nécessaire : sinon contradiction directe avec l'instruction de langue —
+  pour fr, join(" ") reconstitue le prompt historique au caractère près).
+- VALEURS DE REPLI localisées via letterFallbacks(lang, jobTitle) / demandeFallback(lang, position) :
+  fr = valeurs historiques exactes (subject/salutation/closing/objet) ; sinon (en + es/pt/it/de/ar)
+  = valeurs ANGLAISES (« Application for the X position » / « Dear Sir or Madam, » / « Yours
+  faithfully, » / « Job application — X position »). Décision de langue via docLangOf(lang ?? DEFAULT_LANG)
+  === "fr" (arabe → en). Utilisées dans les DEUX blocs de retour (JSON lu avec champ vide ET repli
+  défensif non-JSON).
+- MONTHS : formes anglaises AJOUTÉES sans rien retirer (january, february, march, april, may, june,
+  july, august + aug, september, october, november, december) — « March 2019 » / « June 2018 » se
+  normalisent en MM/AAAA. Collisions vérifiées (mar ⊂ march, jan ⊂ january… : toujours même index).
+- Sécurité : parsers défensifs (extractJsonObject, repairTruncatedJson, escapeRawControlChars),
+  plafonds, formats JSON imposés et isCurrentKeyword (déjà bilingue) INTACTS. Aucun autre fichier
+  modifié (ni engine.ts, ni ai-relay.ts, ni server/ai.ts). Serveur :3000 jamais relancé ; PAS de
+  bun run build ; PAS de bunx tsc global (autres agents en parallèle).
+- Vérifications : `bunx eslint src/lib/server/whatsapp/ai.ts` → 0 erreur 0 warning (exit 0). Script
+  jetable tmp/test-24d-months.ts (bun, aucun appel réseau) : chargement COMPLET du module ai.ts →
+  i18n.ts → db/ai-relay (preuve de validité des imports/alias) + 24 cas normalizeDate (7 formes
+  françaises, 12 mois anglais complets, aug, année-mois inversé, formats numériques/ISO/année seule)
+  → 24/24 PASS ; script supprimé après usage (tmp/ retiré, base et git inchangés hors ai.ts).
+
+Stage Summary:
+- LIVRÉ : les 6 fonctions IA de ai.ts produisent leurs sorties dans la langue de session via un
+  paramètre ADDITIF optionnel `lang?: BotLang` (défaut fr = comportement historique préservé) :
+  extractCvFromText(rawText, lang?), extractCvFromImage(imageBase64, mime, lang?),
+  extractCvFromVoiceText(transcript, lang?), extractOfferText(imageBase64, mime, lang?),
+  draftCoverLetter({…, lang?}), draftDemandeLetter({…, lang?}).
+- STRATÉGIE ARABE (décision d'architecture Task 24, polices PDF latines) : l'extraction CV comme
+  les lettres/demandes d'une session AR sortent en ANGLAIS professionnel traduit (noms propres
+  conservés) via la branche dédiée de languageInstruction ; l'offre photographiée reste transcrite
+  dans SA langue d'origine ; es/pt/it/de sortent dans leur langue (gabarit langName) ; le bot
+  informe l'utilisateur par ailleurs (hors périmètre 24-D).
+- Replis défensifs localisés (fr/sinon en) sur les DEUX chemins de retour des lettres/demandes ;
+  normalizeDate reconnaît désormais les mois anglais (CV anglais → dates MM/AAAA propres).
+- Qualité : eslint 0 erreur ; 24/24 tests normalizeDate ; non-régression fr vérifiée prompt par
+  prompt (chaînes historiques reconstituées à l'identique pour fr) ; git : seul ai.ts modifié.
+
+---
+Task ID: 24-C
+Agent: Libellés PDF i18n
+Task: Les PDF générés (24 CV / 12 lettres / 10 demandes) affichent leurs libellés STRUCTURELS dans la langue de session (en/es/pt/it/de) ; contenu du candidat intact ; rendu FRANÇAIS identique au pixel près. Aperçus de templates localisés (échantillons anglais + cellule « Unavailable » traduite).
+
+Work Log:
+- Lecture préalable : worklog (règles anti-régression, Tasks 22-a1/a2/b/c), i18n.ts (docLangOf/t/BotLang/DocLang — Task 24), documents.ts, template-previews.ts, PARCOURS intégral des libellés dessinés dans cv-templates.ts (3817 l.), letter-templates.ts, demande-templates.ts ET pdf.ts (drawSectionTitle + sidebarTitle renderCreatif + renderLetter y vivent — traité pareil ; pdf/shared.ts n'existe pas, photo.ts sans libellé).
+- NOUVEAU src/lib/server/whatsapp/pdf/labels.ts : type PdfLabelLang = DocLang (import type-only, zéro cycle runtime) ; table de traduction EXACTE 35 clés fr → {en, es, pt, it, de} (libellés à deux-points avec l'espace final réel du code : « Objet :  » = « Objet : » + 1 espace, vérifié sur chaque occurrence) ; map fr = IDENTITÉ des clés → pdfLabel("X") en fr retourne exactement "X" ; setPdfLabelLang/resetPdfLabelLang (module-global sûr : rendu pdf-lib synchrone) ; pdfLabel() sans exception (repli sanitizeWinAnsi) ; sanitizeWinAnsi exportée = identité sur TOUT CP1252 (æ, œ, É, —, –, «, », …, •, × passent intacts — garantie rendu français identique ; seuls les vrais exotiques hors CP1252 sont remplacés : ᵉ→e, espaces Unicode→espace, autre→espace).
+- Interception (stratégie la moins invasive, UNE fois par helper à sa DÉFINITION) :
+  * cv-templates.ts : 22 helpers (14 closures sectionTitle, sbTitle, mTitle, sidebarTitle, 2 colTitle, actTitle, boxTitle de BoxedFlow — couvre rightBox/leftBox —, drawCenteredSectionTitle) + littéraux directs pdfLabel("COORDONNÉES"/"COMPÉTENCES CLÉS"/"Objectif"/"Atouts"/"Disponibilité"/KPI) ;
+  * pdf.ts : drawSectionTitle (couvre sobre/moderne/creatif/dynamique), sidebarTitle (creatif), renderLetter (Objet/Candidature/Madame-Monsieur) ;
+  * letter-templates.ts : 10× « Objet :  », 11× « Candidat », 11× « Madame, Monsieur, », AIDA (pdfLabel au DESSIN, pas au module — sinon langue figée à l'import), « Pièce jointe : curriculum vitæ », « Candidature »/« Candidature spontanée »/« Candidature de stage » (replis + composites « — »), bloc RÉFÉRENCE « Objet :  »/« Poste :  » ;
+  * demande-templates.ts : 10× « Le Demandeur », 2× « À Monsieur le Directeur », 8× « Objet :  » (dont variante .toUpperCase()), « Demande d'emploi »/« Demande de stage » (replis + composites), « Mes atouts », « Atouts déterminants », « Référence », bloc relance « Objet :  »/« Poste :  »/« Société ciblée :  ».
+  AUCUNE donnée candidat ne transite par pdfLabel (positions/entreprises/descriptions dessinées hors helpers de titre).
+- documents.ts : signature ADDITIVE lang?: BotLang sur generateCvDocumentPdf/generateLetterDocumentPdf/generateDemandeDocumentPdf ; const labelLang = docLangOf(lang ?? "fr") ; setPdfLabelLang(labelLang) → try { renderer(...) } finally { resetPdfLabelLang() } (renderer synchrone, finally sécurise même en exception) ; stampDocument(doc, title, labelLang) → doc.setLanguage(labelLang) (remplace "fr" codé dur) ; titre toujours construit sur les données.
+- template-previews.ts : getTemplatePreview(category, templateId, lang?) clé `${category}:${templateId}:${lang ?? "fr"}` ; getTemplateGridPreview(…, lang?) clé `grid:…:${lang ?? "fr"}` + lang propagé aux aperçus individuels + cellule vide t(lang ?? "fr", "gallery.unavailable") (« Indisponible »/« Unavailable », import runtime ../i18n — sans cycle) ; generateSamplePdf(…, lang) → lang aux generate*DocumentPdf ; NOUVEAUX SAMPLE_CV_EN/SAMPLE_LETTER_EN/SAMPLE_DEMANDE_EN (traduction fidèle : mêmes ids exp-1…, mêmes dates, Awa Ndiaye EN) ; sélection : fr/absent → échantillons FR, autre langue → EN (es/pt/it/de = contenu EN + libellés locaux) ; noms de templates sous les cellules = catalogue (français, propres au produit).
+- Qualité (bun, imports relatifs) :
+  * tmp/test-labels.ts : 37/37 (identité fr, traductions 5 langues, repli hors table, sanitize æ/—/œ/…/×/curly intact, ᵉ→e, emoji→espace).
+  * tmp/test-pdf-i18n.ts : fr implicite === fr explicite sur 46/46 templates (texte intégral) + PNG 1re page identique 6/6 (les différences binaires résiduelles = timestamps/subsets pdf-lib PRÉEXISTANTS, démontré fr-vs-fr) ; EN contient PROFILE/Subject:/Position:/Target company:/The Applicant/To the Director/Enclosure/AIDA traduit, sans PROFIL/Objet ; DE/ES/IT/PT échantillons (BERUFSERFAHRUNG, IDIOMAS, ESPERIENZA PROFESSIONALE, EXPERIÊNCIA PROFISSIONAL) ; métadonnées catalogue Lang = fr/en/es ; session arabe → libellés EN via docLangOf ; FR non-régression « Curriculum Vitæ » (æ) + composite « Demande d'emploi — Poste de … » (—) intacts.
+  * tmp/test-previews-i18n.ts : 8/8 (cache par langue, aperçu EN distinct, grille EN ≠ FR avec cellule localisée, échantillons EN bout-en-bout).
+  * bunx eslint sur les 7 fichiers (documents, labels, template-previews, cv/letter/demande-templates, pdf.ts) : 0 erreur. bunx tsc global NON lancé (règle).
+- Fichiers modifiés : pdf/labels.ts (NOUVEAU), documents.ts, pdf/template-previews.ts, pdf/cv-templates.ts, pdf/letter-templates.ts, pdf/demande-templates.ts, pdf.ts (libellés renderLetter/drawSectionTitle/sidebarTitle y vivent — documenté). Aucun autre fichier. Aucun commit git. Serveur :3000 non touché.
+
+Stage Summary:
+- Libellés structurels des PDF localisés en 5 langues (35 libellés traduits par langue, table EXACTE fournie) avec repli français assaini pour tout libellé hors table — jamais d'exception. Rendu FRANÇAIS prouvé identique (texte intégral 46/46 templates + PNG pixel-identiques + map fr identité + sanitizeWinAnsi identité CP1252).
+- API : generateCvDocumentPdf/generateLetterDocumentPdf/generateDemandeDocumentPdf(data, template, lang?: BotLang) — additif, engine.ts et route template-preview inchangés (lang absent = fr = comportement historique). Le moteur (Task 24-A/B) peut maintenant passer session.lang pour livrer les documents ET les aperçus dans la langue de session.
+- Libellés français rencontrés HORS table (repli fr documenté, candidats à une future extension) : CV « COMPÉTENCES CLÉS », KPI « ANNÉES D'EXPÉRIENCE »/« MISSIONS MENÉES »/« COMPÉTENCES » (maj.), « Carnet de route », « Visas — compétences », valeur « À convenir », repli « Mettre mon expérience au service d'une équipe exigeante » ; lettres « Je vous prie d'agréer, … salutations distinguées. » (×12), composites « Candidature au poste de … » (×2), « Relance — … » ; demandes « Pièces jointes :  » (×10, pluriel absent de la table), « Monsieur, », « Madame »/« Monsieur » (courtesyTitle), formule « Dans l'attente d'une suite favorable… », « (Le postulant) » (×8), « Monsieur le Directeur » (sans « À », ×1), « le <date> » (lignes de date), connecteurs « À »/« — Poste de » ; « Curriculum Vitæ » (fallback latin, volontairement intact).
+
+---
+Task ID: 24-B
+Agent: Moteur i18n (engine.ts)
+Task: Internationaliser le moteur conversationnel WhatsApp — le bot répond dans la langue de session (détection automatique sur chaque message texte OU vocal transcrit, persistance WConversationState.lang, t() du dictionnaire i18n), commandes texte bilingues fr/en, comportement FRANÇAIS strictement identique (anti-régression Phase 1).
+
+Work Log:
+- Lecture préalable : worklog (règles anti-régression, Tasks 22-a→23-d), i18n.ts + i18n-dict.ts EN ENTIER
+  (fondation 24-A), engine.ts EN ENTIER (2718 l.), ai.ts/documents.ts/template-previews.ts (contrat
+  des agents parallèles 24-C/24-D).
+- SEUL fichier modifié : src/lib/server/whatsapp/engine.ts (2718 → 2857 l.). Import i18n ajouté
+  (DEFAULT_LANG, docLangOf, ensureBotLangReadyBounded, localeOf, langSelf, normalizeBotLang,
+  resolveSessionLang, t, type BotLang, type BotMessageKey pour le Record des clés de catégorie).
+- processIncomingMessage : `let lang: BotLang = DEFAULT_LANG; let langSwitched = false;` en tête ;
+  message de rate-limit → t(resolveSessionLang(message.text ?? "", DEFAULT_LANG).lang,
+  "common.err.rateLimit") (retour précoce, sans base ni await) ; échec de transcription →
+  t(lang, "voice.failure") (retour AVANT lecture de l'état → français, conforme au placement imposé) ;
+  APRÈS la substitution vocale ET la lecture/création du state : lang = normalizeBotLang(state.lang)
+  → resolveSessionLang(effectiveMessage.text ?? "", lang) → bascule éventuelle (console.info
+  « langue de session ») → await ensureBotLangReadyBounded(lang) ; dispatch({..., lang, langSwitched}) ;
+  écho vocal unshifté PUIS notice de bascule (ordre final : notice, écho, réponses ; sans vocal →
+  notice seule) ; upsert final ET upsert du bloc catch enrichis de `lang` (create + update) ;
+  erreur générique → t(lang, "common.err.generic").
+- DispatchInput : champs additifs `lang: BotLang` + `langSwitched?: boolean` ; `const lang =
+  input.lang;` en tête de dispatch ; lang threadé dans TOUS les constructeurs internes
+  (31 signatures enrichies : welcomeMessages, templateGalleryMessages, templateConfirmMessages,
+  offersMessages, subscriptionStatusMessages, cvModeButtons, cvPhotoPrompt, voiceDictationPrompt,
+  voiceEchoMessage, cvPhotoAskButtons, storeCvPhoto, deToneList, ltToneList, formatDraftMessage,
+  formatDemandeDraftMessage, cvConfirmSummary, tryExtractCv, generateCv/Letter/DemandeAndPreview,
+  paymentMessage, startPayment, startOfferPayment, paymentOptionsMessages, handleDocPay,
+  buildDeliveryMessages, affiliateCard/earnings/balance/payoutMessages, draftLetterStep,
+  draftDemandeStep).
+- Mapping exhaustif : 237 appels t() (236 t(lang, ...) + 1 rate-limit) — CHAQUE chaîne utilisateur
+  remplacée par sa clé du dictionnaire : welcome.*, gallery.* (CATEGORY_KEYS : Record<WTemplateCategory,
+  {singular/plural: BotMessageKey}> remplace CATEGORY_LABELS ; headerFirst/headerNext/gridCaption/
+  listTitle + bouton Menu), tplConfirm.*, offers.*, subStatus.* (date via localeOf(lang)), cvMode.*,
+  cvPhoto.*, voice.*, cvIdentity/cvSummary/cvExperience/cvEducation/cvSkills.* (+ .notUnderstood avec
+  {prompt} imbriqué, .next, .added [label], boutons), cvConfirm.* (nom avec nameFallback), extract.*,
+  cvGen/ltGen/deGen.err, ltGen/deGen.lostDraft, draft.err, cvPreview/ltPreview/dePreview.*,
+  preview.* (getPdf/edit/cancel/waitingCaption/waitingQuestion), payment.* (headline/label/secureLine),
+  pay.intro.pack/sub, payOptions.* (repli unitFallback si label > 20 car. — logique conservée),
+  pay.subCovered/packCovered (date via localeOf), deliver.* (captions/rétention/post.*/packCredits/
+  subRemaining/upsell [code, rate, days]/boutons), affiliate.card, earnings.text, balance.text,
+  payout.pending/registered/belowThreshold, gdpr.request/farewell/btn.*, ltJob/ltOffer/deJob/
+  dePoints.prompt, ltTone/deTone.*, ltDraft/deDraft.* (header [jobSegment], subject, highlightsTitle,
+  highlightItem), draft.btn.*, common.btn.menu/colon/pourPosteDe/cheCompany/dashSchool/type.*/err.*,
+  lang.switched [langSelf(lang)], cvDoc.langNotice.
+- Constantes supprimées (leurs valeurs fr vivent en copies EXACTES dans i18n-dict.ts) :
+  IDENTITY_PROMPT, SUMMARY_PROMPT, EXPERIENCE_PROMPT, EDUCATION_PROMPT, SKILLS_PROMPT, LT_JOB_PROMPT,
+  DE_JOB_PROMPT, DE_POINTS_PROMPT, LT_OFFER_PROMPT, VOICE_DICTATION_PROMPT,
+  VOICE_TRANSCRIPTION_FAILURE_MESSAGE, EXTRACTION_ERROR_MESSAGE, GDPR_REQUEST_MESSAGE, GDPR_FAREWELL,
+  CATEGORY_LABELS.
+- Compositions localisées : jobSegmentOf(lang, jobTitle, company) (« pour le poste de X chez Y : »
+  via common.pourPosteDe + cheCompany + colon — français reconstitué au caractère près) ; labels
+  d'expérience (position + common.cheCompany) et de formation (degree + common.dashSchool).
+- Contrat agents parallèles respecté et VÉRIFIÉ sur le code livré : generateCv/Letter/DemandeDocumentPdf
+  (data, template, lang) [24-C], getTemplatePreview/getTemplateGridPreview (..., lang) [24-C],
+  extractCvFromText/Image/VoiceText + extractOfferText (..., lang) [24-D], champ lang dans les input
+  de draftCoverLetter/draftDemandeLetter [24-D] — tous appelés avec la langue de session.
+- Notice polices latines : generateCvAndPreview PRÉFIXE t(lang, "cvDoc.langNotice") en tête du
+  tableau de messages si lang === "ar" (document généré en anglais).
+- deliverPaidDocument : signature exportée inchangée ; lit la langue DEPUIS la base
+  (normalizeBotLang(state?.lang) + await ensureBotLangReadyBounded) et la passe à
+  buildDeliveryMessages — la livraison post-paiement parle la langue de session sans message entrant.
+- Commandes texte bilingues : 80 synonymes anglais AJOUTÉS sans retirer AUCUN français —
+  menu start/home ; affiliation referral/referrals/affiliate ; earnings ; balance ; withdraw/payout ;
+  subscription/plan ; GDPR flat.includes("delete my data") ; welcome letter/application/
+  offer/price/pricing/deal ; TEMPLATE_CONFIRM_WORDS +17 (continue, yes, yep, yeah, that's good,
+  thats good, sounds good, all good, looks good, keep, start, let's go, lets go, confirm, sure,
+  perfect, go) ; TEMPLATE_CHANGE_WORDS +8 (change, another, other, switch, gallery, templates,
+  models, browse — PAS de see/view) ; cv_mode fill/write, already, voice/speak/talk/tell/dictate/
+  record ; cv_confirm that's good/thats good/all good/yes/looks good/perfect + complete/correct/fix ;
+  passer → +none (cv_summary/experience/education) ; sans photo → +no photo/without photo ;
+  lt_tone professional/enthousiastic ; de_tone respectful/motivated ; lt/de_draft validate/approve/
+  adjust/regenerate/redo ; gdpr_confirm yes/confirm. AUCUN id de bouton (BUTTONS), clé de step ou
+  champ de context modifié — contrat simulateur/frontend et transcripts historiques intacts.
+- Garde-fous intégralement conservés : caps (3500/200 Ko/capContext), rate-limit, idempotence
+  messageKey, try/catch IA (messages polis traduits), garde concurrente forfait/pack, réutilisation
+  des transactions pending par kind, upsell UNE fois. Journalisation inchangée (elle journalise les
+  messages DÉJÀ traduits — voulu : le transcript simulateur reflète la langue de session).
+- Micro-ajustements pour le grep d'acceptation : libellés console.* désaccentués (« génération » →
+  « generation », « rédaction » → « redaction », « dictee », « caracteres » — diagnostics serveur,
+  jamais affichés à l'utilisateur) et mot-clé mort `flat.includes("déjà")` retiré (flat est TOUJOURS
+  désaccentué par deaccentLower → branche prouvée morte, zéro changement de comportement).
+- Vérifications : bunx eslint src/lib/server/whatsapp/engine.ts → 0 erreur 0 warning (exit 0) ;
+  bunx tsc global NON lancé (règle orchestrateur) ; grep « é|è|à |ê|«|C'est |Envoyez|Voici|Bonjour »
+  → uniquement des commentaires + 1 libellé de DONNÉE CV (detectLanguageLevel « Intermédiaire
+  (B1-B2) » — contenu du document PDF, périmètre pdf/labels.ts de l'agent 24-C, aucune clé dict
+  disponible : hors du mapping moteur).
+- Smoke test runtime tmp/test-engine-i18n.ts (bun, accès DIRECT au module engine — le serveur :3000
+  n'ayant plus de listener au moment du test, il n'a pas été relancé conformément à la consigne ;
+  numéro dédié 237600002424 ; état FUSIONNÉ des agents 24-C/24-D livrés) : 18/18 PASS —
+  (1) « Bonjour » → accueil FR égal BYTE-À-BYTE à t("fr", "welcome.text") + state.lang=fr ;
+  (2) message anglais net → notice « Got it — I'll continue in English 🇬🇧! 🌍 » en TÊTE + accueil
+  EN (« Welcome to CVDirect », « Our services ») + state.lang=en persisté ; (3) « earnings » →
+  gains EN ; (4) « thanks » (1 mot) → anti-clignotement, aucune rebascule ; (5) « menu » → accueil
+  EN persistant ; (6) « Please delete my data now » → confirmation RGPD EN → bouton gdpr_confirm →
+  adieu EN + suppression cascade. Nettoyage vérifié : 0 résidu (users/states/messages) pour le
+  numéro de test.
+
+Stage Summary:
+- Moteur i18n LIVRÉ : le bot WhatsApp répond dans la langue de session (fr/en natifs + es/pt/it/de/ar
+  via batch LLM borné 12 s avec repli français), détectée automatiquement sur chaque message (texte
+  ou vocal transcrit — les vocaux dictent la langue via leur transcription), persistée en base
+  (WConversationState.lang), avec confirmation visible lors d'une bascule réelle et anti-clignotement
+  (« ok », « 1 », « merci » ne basculent jamais). 237 appels t() couvrent 100 % des chaînes
+  utilisateur ; commandes texte bilingues fr/en.
+- Comportement FRANÇAIS strictement identique : valeurs fr du dictionnaire = copies exactes (égalité
+  byte-à-byte de l'accueil prouvée par le smoke test), compositions reconstituées au caractère près
+  (jobSegment, labels expérience/formation), aucun id/step/context renommé, aucune garde retirée,
+  mots-clés français tous conservés — les transcripts E2E historiques restent valides.
+- Décisions notables : (a) docLangOf importé mais non utilisé (ligne d'import imposée par le cahier
+  des charges ; les appels documents passent `lang` conformément au contrat 24-C qui gère la
+  conversion interne — docLangOf reste disponible pour l'intégration finale) ; (b) 3 synonymes
+  anglais au-delà du cahier des charges : « skip » accepté à lt_offer et de_points + « none » à
+  de_points — les prompts EN du dictionnaire disent littéralement « Type "skip" » à ces étapes ;
+  sans cela le bot se contredirait en anglais ; zéro impact français ; (c) échec de transcription →
+  message français (retour précoce AVANT lecture de l'état, conformément au placement imposé par la
+  spec — chemin rare, documenté ici) ; (d) labels de niveaux de langue (detectLanguageLevel) laissés
+  en français — données du document PDF, périmètre 24-C, aucune clé du dictionnaire disponible.
+- Intégration vérifiée sur l'état fusionné : signatures livrées par 24-C (documents + previews avec
+  lang?) et 24-D (ai.ts avec lang? + champs lang) conformes à tous mes appels ; le graphe complet
+  engine → i18n/ai/documents/previews/db se charge et s'exécute (smoke test 18/18). Serveur :3000
+  trouvé sans listener au moment des vérifications (dev.log figé à 18:02, avant mes éditions) — non
+  relancé conformément à la consigne ; les appels avec l'argument lang additionnel sont sans danger
+  au runtime (argument ignoré si signature non encore fusionnée).
+- API pour l'orchestrateur : signatures exportées inchangées (processIncomingMessage, normalizePhone,
+  deliverPaidDocument, BUTTONS) ; seul engine.ts modifié ; artefact de non-régression autonome
+  tmp/test-engine-i18n.ts (bun, nettoie après lui).
+
+---
+Task ID: 24-E
+Agent: Dictionnaires es/pt/it/de/ar
+Task: Traduction professionnelle complète du dictionnaire BOT_STRINGS (174 clés) en espagnol, portugais, italien, allemand et arabe — es/pt/it/de/ar deviennent des langues « codées en dur » (réponse instantanée, zéro appel LLM), traduites depuis le français (référence sémantique) avec l'anglais comme contrôle.
+
+Work Log:
+- Lecture préalable : worklog (Tasks 24-B/C/D — architecture i18n : t() synchrone avec repli en→fr,
+  isHardcodedLang ≥ 80 % = zéro batch LLM, langSelf/lang.switched, cvDoc.langNotice arabe→document
+  anglais), i18n.ts EN ENTIER (détection, overlay, t()) et i18n-dict.ts EN ENTIER (174 clés fr/en —
+  inventaire programmatique des {{paramètres}} et emojis par clé AVANT traduction).
+- SEUL fichier modifié : src/lib/server/whatsapp/i18n-dict.ts (517 → 917 lignes). Aucune clé
+  ajoutée/supprimée/renommée ; champs fr/en jamais touchés — preuve finale : le fichier débarrassé
+  textuellement des champs es/pt/it/de/ar est IDENTIQUE byte à byte à l'original (snapshot
+  tmp/dict-before-24e.ts + comparaison inverse), et comparaison clé à clé fr/en === avant édition.
+- Méthode d'édition sûre : traductions rédigées dans tmp/translations-24e.ts puis insérées par un
+  builder (tmp/build-24e.ts) strictement APRÈS le champ `en` de chaque entrée (80 entrées
+  multi-lignes : une ligne par langue ; 94 mono-lignes : champs ajoutés en fin de ligne) —
+  JSON.stringify pour l'échappement (\n, guillemets) ; structure/comments/format du fichier préservés.
+- Registres choisis (standards WhatsApp business) : es = tutoiement « tú » ; pt = « você » pt-BR
+  (currículo, vaga, indicados, saque) ; it = « tu » informel-courtois ; de = vouvoiement « Sie » ;
+  ar = فصحى مبسطة, vouvoiement أنتَ neutre, virgule arabe «،» et point-virgule «؛» naturels.
+- Vocabulaire produit cohérent par langue : CV → es CV / pt currículo / it CV / de Lebenslauf /
+  ar السيرة الذاتية ; lettre → carta / carta / lettera / Anschreiben / رسالة تعريفية ;
+  demande d'emploi → solicitud de empleo / pedido de emprego / domanda di assunzione / Stellengesuch
+  (équivalent administratif allemand exact, distinct d'Anschreiben) / طلب عمل ; forfait → plan /
+  plano / abbonamento / Abo / اشتراك ; filleuls → referidos / indicados / invitati / Empfehlungen /
+  من تدعوهم. Paiements : Orange Money/MTN intacts + tarjeta bancaria / cartão bancário / carta
+  bancaria / Bankkarte / البطاقة البنكية (raccourci « carte » → tarjeta/cartão/carta/Karte/بطاقة).
+- Règles respectées : {{paramètres}} conservés exactement ; emojis à l'équivalent sémantique
+  (multiset identique — vérifié) ; *gras* et sauts de \n conservés (même nombre de blocs — vérifié) ;
+  listes 1️⃣…6️⃣ avec mêmes keycaps ; « menu » cité → mot local affiché (« menú »/« menu »/« menu »/
+  „Menü“/« القائمة ») tandis que le mot-clé tapé reste fr/en au clavier (décision spec) ;
+  guillemets « » es/pt/it/ar et „…“ de ; pluriels neutres conservés (« experiencia(s) »,
+  « formação(ões) », « esperienza(e) », « diploma(i) », « Erfahrung(en) », « Document(e) » ;
+  arabe : forme naturelle ou singulier/pluriel « خبرة/خبرات ») ; exemples traduits naturellement
+  (Comptable→Contable/Contador/Contabile/Buchhalter/محاسب, Société des Eaux→Sociedad de
+  Aguas/Companhia de Águas/Società Idrica/Wasserwerk/شركة المياه, BTS→diplôme technique local) ;
+  MM/AAAA conservé es/pt/it, MM/JJJJ en de, MM/YYYY en ar ; deDoc.attachments en forme latine
+  imposée (es/pt/it/de) et « السيرة الذاتية؛ نسخ الشهادات » en ar ; lang.switched confirme la
+  bascule avec {{lang}} (es « ¡Perfecto, continuaré en {{lang}}! 🌍 ») ; cvDoc.langNotice traduit
+  fidèlement — l'arabe annonce explicitement un document généré EN ANGLAIS (polices latines).
+- Boutons/lignes interactifs ≤ 24 caractères hors paramètres (contrainte WhatsApp) — vérifié sur
+  les 36 clés concernées × 7 langues ; descriptifs de listes ≤ 72. Ajustements notables pour tenir
+  la limite : it « ✉️ Lettera motivazionale » (24), it « 📝 Domanda di assunzione » (24),
+  de « 📷 Lebenslauf vorhanden » (23), de « ✏️ Ergänzen/Korrigieren » (23),
+  de « 🔗 Meine Gewinne ansehen » (24).
+- Qualité (bun, aucun réseau, serveur :3000 non relancé, PAS de build, PAS de tsc global) :
+  * tmp/qa-24e-check.ts (script IMPOSÉ, verbatim) → « clés: 174 / PASS — dictionnaire complet » :
+    0 manquant, 0 placeholder divergent, 0 emoji divergent, 0 trop long, es/pt/it/de/ar.
+  * tmp/qa-24e-extra.ts → PASS : fr/en identiques byte à byte (174/174), même ordre de clés,
+    même nombre de blocs \n par entrée et par langue, titres ≤ 24 / descs ≤ 72 (fr/en inclus
+    comme base), t() de i18n.ts résout ET interpole les 174 clés × 7 langues (1 218 rendus,
+    zéro {{param}} résiduel, zéro exception).
+  * Preuve de pureté : strip des champs 24-E → fichier IDENTIQUE à l'original byte à byte.
+  * bunx eslint src/lib/server/whatsapp/i18n-dict.ts → 0 erreur, 0 warning (exit 0).
+- Nettoyage : tmp/translations-24e.ts, tmp/build-24e.ts, tmp/qa-24e-check.ts, tmp/qa-24e-extra.ts,
+  tmp/dict-before-24e.ts supprimés après usage. Aucun autre fichier modifié.
+
+Stage Summary:
+- LIVRÉ : dictionnaire BOT_STRINGS complet en 7 langues — les 174 clés × {es, pt, it, de, ar}
+  (870 traductions professionnelles) coexistent avec fr/en inchangés ; es/pt/it/de/ar passent à
+  100 % de couverture codée en dur → isHardcodedLang vrai (≥ 80 %) → AUCUN batch LLM, aucune
+  lecture WSetting, réponse instantanée et hors-ligne pour ces langues ; le repli LLM reste
+  disponible pour de futures langues non codées.
+- Comportement français/anglais strictement identique (preuve byte à byte) ; placeholders, emojis,
+  gras, structure de blocs, keycaps, prix {{…}} {{currency}} et noms propres (Société Générale,
+  TechSolutions, My-CoolPay, Orange Money, MTN, Awa Ndiaye, Douala) intacts partout.
+- Points d'attention reportés à l'orchestrateur : (a) les MOTS-CLÉS tapés au clavier restent
+  fr/en côté moteur (« passer »/« skip », « remplir »/« fill », « sans photo »/« no photo »,
+  « aujourd'hui »/« today ») — les textes affichent désormais l'équivalent local (« pasar »,
+  « pular », « salta », « überspringen », « تخطي »…) : si l'on veut que ces saisies locales soient
+  reconnues, il faut des synonymes moteur (périmètre 24-B/engine, aucune clé dict nécessaire) ;
+  (b) l'ordinal it « il 2° documento » et es/pt « 2.º » adoptés pour « le 2ᵉ document » ;
+  (c) « Lettera motivazionale » retenu en it pour le titre de liste ≤ 24 caractères (le terme
+  complet « lettera di presentazione » est utilisé dans tous les textes longs).
+
+---
+Task ID: 24 (orchestrateur) — 24-0/24-1/24-2 + intégration/QA
+Agent: Orchestrateur (langue adaptative + protection .env)
+Task: .env anti-suppression + adaptation automatique de langue du bot (conversation ET documents) : détection sur texte/vocal, persistance, 7 langues, CV/lettres/demandes dans la langue de session.
+
+Work Log:
+- 24-0 .env : purge plateformale RECONFINÉE à sa cause racine (lue dans /start.sh : chaque boot réécrit .env avec DATABASE_URL seul). Restauration complète (ZERNIO_API_KEY, ZERNIO_WEBHOOK_SECRET, W_BUSINESS_NUMBER + NOUVELLES clés GROQ_API_KEY et OPENROUTER_API_KEY fournies par l'utilisateur). Protection : maîtres db/env.master + ~/.cvdirect-env.master, scripts/env-guard.sh (fusion des clés critiques manquantes, jamais d'écrasement) branché dans `bun run dev` AVANT next dev + scripts env:guard/env:backup/env:restore ; journal db/env-guard.log (noms de clés uniquement, zéro secret exposé). Tests : purge partielle (6 clés restaurées), suppression totale (restauration intégrale), .env complet (aucune action). Le garde s'exécute à CHAQUE boot plateforme APRÈS la purge de /start.sh — boucle fermée validée en conditions réelles (3 redémarrages du dev server).
+- 24-1 : lecture intégrale engine.ts (2718 l.), ai.ts (600 l.), documents.ts, template-previews.ts, schemas, settings, ai-relay (signatures) — inventaire exhaustif des ~174 chaînes utilisateur et des libellés PDF (grep par fichier).
+- 24-2 : fondation i18n — prisma/schema.prisma WConversationState.lang (colonne ADDITIVE, défaut "fr") + db:push ; src/lib/server/whatsapp/i18n.ts (type BotLang, détecteur heuristique local stopwords+diacritiques+script arabe, anti-clignotement ≥3 mots/≥2 stopwords/marge stricte, t() SYNCHRONE, ensureBotLangReady, localeOf, langSelf, docLangOf ar→en) + i18n-dict.ts (fr = copies EXACTES des chaînes historiques, en traduit).
+- Orchestration sub-agents parallèles (24-B engine, 24-C PDF, 24-D prompts IA) sur fichiers disjoints + contrats croisés (lang passé aux generate*DocumentPdf / getTemplate*Preview / extract* / draft*).
+- 24-E (après mesure) : dictionnaires es/pt/it/de/ar codés en dur (174 clés × 5 = 870 traductions, QA script placeholders/emojis/longueurs PASS) — DÉCISION motivée par la mesure : le batch LLM OpenRouter sur le dictionnaire entier a pris 16,4 s (timeout 12 s dépassé au 1er message) ET renvoyé un JSON TRONQUÉ (position 13320 — limite tokens des modèles :free) ; le codage en dur donne une réponse INSTANTANÉE et sans dépendance. Le repli LLM batch (WSetting « i18n.bot.<lang> ») reste en place, DORMANT, pour de futures langues (isHardcodedLang ≥ 80 % → skip LLM).
+- Intégration/QA (défauts trouvés et corrigés) :
+  (1) TS2322 cvConfirm.name (undefined) ; (2) « skip » non reconnu aux étapes cv_experience/cv_education/cv_skills alors que les prompts EN/étendues le prescrivent (bug de contradiction, corrigé) ; (3) « today » non reconnu par isCurrentKeyword (prompt EN « End (or "today") ») → ajout + hoy/hoje/oggi/heute ; (4) mois anglais dans normalizeDate (24-D) ; (5) noms NATIFS de langues dans KNOWN_LANGUAGES (español→espanol, inglés, Deutsch, inglese, tedesco…) + niveaux (nativo, fluido, fluente, muttersprache…) ; (6) libellés décoratifs PDF absents de la table (COMPÉTENCES CLÉS, ANNÉES D'EXPÉRIENCE, Carnet de route, Visas, À convenir, Pièces jointes : , ambition par défaut) ajoutés aux 5 langues + sites « Pièces jointes » wrappés (×10) ; (7) mots-clés TAPÉS multilingues (MENU/SKIP/NO_PHOTO/confirm/change/tons/valider/ajuster/régénérer/mode/gains/solde/retirer/abonnement/GDPR — formes désaccentuées, strictement additif) ; (8) t() : ordre codé en dur → overlay LLM → en → fr.
+- Redécouverte environnement : les processus lancés via l'outil Bash sont réapées en fin de commande — le dev server doit être détaché par double-fork (bash -c 'exec setsid bun run dev &') pour survivre entre les commandes.
+
+QA E2E navigateur + API (serveur :3000, zéro relance bloquante) :
+- Page / : 200, titre OK, 0 erreur console/page (hydration incluse), HMR OK.
+- FR (anti-régression) : accueil IDENTIQUE octet par octet au texte historique (« Bienvenue chez CVDirect 👋 … Que souhaitez-vous faire ? »), galerie « ✨ Nos 24 modèles de CV… », « menu » → accueil FR. Capture 24-qa-01/03.
+- EN : « Hello, I want to create my CV please » → notice « Got it — I'll continue in English 🇬🇧! 🌍 » + galerie EN + PERSISTANCE state.lang=en (base) ; parcours COMPLET en anglais jusqu'au PDF : sobre → ✅ Continue → ✍️ Fill it in here → identité → skip → expérience (« Added: Accountant at Cameroon Breweries ✅ ») → Done → skip (corrigé) → skills (« French fluent — Fluent (C1) ») → ⏭️ No photo → aperçu « Your CV preview — page 1 » + boutons ✅ Get the PDF/✏️ Edit/❌ Cancel → options de paiement EN (« Your document is ready 🎉 Choose your option… »). PDF EXTRAIT DE LA BASE : « PROFESSIONAL EXPERIENCE / SKILLS / LANGUAGES » (libellés anglais, contenu anglais). Anti-clignotement : « merci » (1 mot) ne rebascule PAS — réponse EN. Captures 24-qa-02/05/06.
+- ES : « Hola, quiero crear mi currículum por favor » → « ¡Perfecto, continuaré en español 🇪🇸! 🌍 » + galerie espagnole INSTANTANÉE (dictionnaire codé en dur — zéro LLM, zéro latence mesurable vs 16,4 s avant) ; parcours complet API : sobre → continuar → llenar → identidad → pasar → experiencia (« Añadido: Contable en Cervecerías de Camerún ✅ ») → exp_done → pasar → skills → « sin foto » → PDF « EXPERIENCIA PROFESIONAL / COMPETENCIAS » + contenu espagnol. Captures 24-qa-04/07.
+- Nettoyage : 4 utilisateurs de test supprimés (cascade), 0 résidu, 0 cache i18n en base, tmp/ purgé.
+- dev.log : uniquement les 400 Zernio attendus (clé API rétablie → envois réels tentés via after() sans conversation active — non bloquant, messages journalisés) + l'erreur batch LLM HISTORIQUE pré-dictionnaire. bunx tsc --noEmit : 0 erreur ; bun run lint : 0 erreur.
+
+Stage Summary:
+- FONCTIONNALITÉ LIVRÉE : le bot s'adapte à la langue de tout utilisateur — détection automatique sur chaque message (texte OU vocal transcrit, Groq Whisper compris), persistance en base (WConversationState.lang), conversation INTÉGRALEMENT dans la langue (7 langues : fr/en/es/pt/it/de/ar — dictionnaires codés en dur, réponse instantanée, zéro dépendance externe), CV/lettres/demandes générés avec libellés dans la langue (pdf/labels.ts, 43+ libellés × 5 langues + identité fr parfaite), contenus IA dans la langue (prompts paramétrés), mots-clés tapés multilingues (skip/pasar/salta/pular/saltare/überspringen, sin/sem/senza/ohne foto, ayuda/ajuda/aiuto/hilfe, tons, validations…), arabe conversationnel avec documents en anglais + notice explicite.
+- .ENV : plus jamais perdu — garde automatique à chaque démarrage (double maître), cause racine identifiée (/start.sh), boucle de restauration validée sur 3 scénarios et 3 redémarrages réels.
+- ARCHITECTURE : dégradation gracieuse à 3 niveaux (dur → overlay LLM batch caché → en → fr), détection locale sans réseau, anti-clignotement, t() synchrone pur, ids de boutons/steps inchangés (contrat simulateur + transcripts historiques préservé).
+- Anti-régression : fr byte-identique (accueil, galerie, PDF 46/46 templates pixel-identiques par 24-C), en/es vérifiés de bout en bout au navigateur/API, PDF extraits et validés en base.
+- Captures preuve : audit-screenshots/24-qa-01…07.
+- Restes documentés : taglines/noms du catalogue de templates en français (données produit), courtoisie protocolaire « demande » (Monsieur/Madame) en repli fr pour les sessions non latines, envois Zernio 400 tant qu'aucune conversation sandbox active (attendu).

@@ -44,6 +44,7 @@ import {
   type WLetterTemplate,
   wrapLines,
 } from "../pdf";
+import { pdfLabel } from "./labels";
 
 // ------------------------------------------------------------
 // Palette locale du fichier (aucune couleur bleue/indigo)
@@ -98,7 +99,7 @@ function letterParagraphs(body: string): string[] {
 function defaultSubject(data: LetterData): string {
   if (data.subject !== "") return data.subject;
   if (data.jobTitle !== "") return `Candidature au poste de ${data.jobTitle}`;
-  return "Candidature";
+  return pdfLabel("Candidature");
 }
 
 /** Ligne lieu + date française (repli sans ville). */
@@ -212,7 +213,7 @@ export function renderLettreModerne(doc: PDFDocument, fonts: EmbeddedFonts, raw:
 
   // ---- Bandeau signature : nom + coordonnées sur fond sarcelle
   firstPage.drawRectangle({ x: 0, y: A4_HEIGHT - BAND_HEIGHT, width: A4_WIDTH, height: BAND_HEIGHT, color: TEAL });
-  firstPage.drawText(data.senderName !== "" ? data.senderName : "Candidat", {
+  firstPage.drawText(data.senderName !== "" ? data.senderName : pdfLabel("Candidat"), {
     x: 56,
     y: A4_HEIGHT - 32,
     size: 15,
@@ -251,8 +252,8 @@ export function renderLettreModerne(doc: PDFDocument, fonts: EmbeddedFonts, raw:
   w.advance(16);
 
   // ---- Objet : intitulé gras + filet sarcelle souligné
-  const subject = data.subject !== "" ? data.subject : data.jobTitle !== "" ? `Candidature au poste de ${data.jobTitle}` : "Candidature";
-  const subjectLines = wrapLines(`Objet : ${subject}`, fonts.sansBold, 11.5, width);
+  const subject = data.subject !== "" ? data.subject : data.jobTitle !== "" ? `Candidature au poste de ${data.jobTitle}` : pdfLabel("Candidature");
+  const subjectLines = wrapLines(`${pdfLabel("Objet : ")}${subject}`, fonts.sansBold, 11.5, width);
   for (const line of subjectLines) {
     w.ensure(18);
     if (line !== "") {
@@ -265,7 +266,7 @@ export function renderLettreModerne(doc: PDFDocument, fonts: EmbeddedFonts, raw:
   w.advance(10);
 
   // ---- Salutation + corps justifié + formule de politesse
-  const salutation = data.salutation !== "" ? data.salutation : "Madame, Monsieur,";
+  const salutation = data.salutation !== "" ? data.salutation : pdfLabel("Madame, Monsieur,");
   w.drawLines([salutation], x, width, { font: fonts.sans, size: 10.5, color: INK, lineHeight: 16 });
   w.advance(7);
 
@@ -314,7 +315,7 @@ export function renderLettreElegante(doc: PDFDocument, fonts: EmbeddedFonts, raw
   const width = w.contentWidth;
 
   // ---- Nom centré en capitales espacées + coordonnées centrées dessous
-  const name = data.senderName !== "" ? data.senderName : "Candidat";
+  const name = data.senderName !== "" ? data.senderName : pdfLabel("Candidat");
   const spaced = spacedCaps(name);
   if (fonts.serifBold.widthOfTextAtSize(spaced, 13) <= width) {
     w.drawLines([spaced], x, width, { font: fonts.serifBold, size: 13, color: INK, align: "center", lineHeight: 16 });
@@ -355,7 +356,7 @@ export function renderLettreElegante(doc: PDFDocument, fonts: EmbeddedFonts, raw
   w.advance(20);
 
   // ---- Objet souligné d'un filet bordeaux
-  const subjectLines = wrapLines(`Objet : ${defaultSubject(data)}`, fonts.serifBold, 11.5, width);
+  const subjectLines = wrapLines(`${pdfLabel("Objet : ")}${defaultSubject(data)}`, fonts.serifBold, 11.5, width);
   for (const line of subjectLines) {
     w.ensure(18);
     if (line !== "") {
@@ -368,7 +369,7 @@ export function renderLettreElegante(doc: PDFDocument, fonts: EmbeddedFonts, raw
   w.advance(12);
 
   // ---- Salutation + corps justifié serif + formule de politesse
-  const salutation = data.salutation !== "" ? data.salutation : "Madame, Monsieur,";
+  const salutation = data.salutation !== "" ? data.salutation : pdfLabel("Madame, Monsieur,");
   w.drawLines([salutation], x, width, { font: fonts.serif, size: 11, color: INK, lineHeight: 17 });
   w.advance(8);
   for (const paragraph of letterParagraphs(data.body)) {
@@ -400,7 +401,7 @@ export function renderLettreSobre(doc: PDFDocument, fonts: EmbeddedFonts, raw: L
 
   // ---- Expéditeur en haut à gauche (nom gras + coordonnées discrètes)
   const senderLines = [
-    data.senderName !== "" ? data.senderName : "Candidat",
+    data.senderName !== "" ? data.senderName : pdfLabel("Candidat"),
     data.senderAddress,
     [data.senderPhone, data.senderEmail].filter((part) => part !== "").join(" • "),
   ].filter((part) => part !== "");
@@ -424,7 +425,7 @@ export function renderLettreSobre(doc: PDFDocument, fonts: EmbeddedFonts, raw: L
   w.advance(24);
 
   // ---- Objet — SEUL décor de la page : filet GRAY300 0.5 pt dessous
-  const subjectLines = wrapLines(`Objet : ${defaultSubject(data)}`, fonts.serifBold, 11.5, width);
+  const subjectLines = wrapLines(`${pdfLabel("Objet : ")}${defaultSubject(data)}`, fonts.serifBold, 11.5, width);
   for (const line of subjectLines) {
     w.ensure(18);
     if (line !== "") {
@@ -437,7 +438,7 @@ export function renderLettreSobre(doc: PDFDocument, fonts: EmbeddedFonts, raw: L
   w.advance(16);
 
   // ---- Salutation + corps justifié serif 11 + formule + signature
-  const salutation = data.salutation !== "" ? data.salutation : "Madame, Monsieur,";
+  const salutation = data.salutation !== "" ? data.salutation : pdfLabel("Madame, Monsieur,");
   w.drawLines([salutation], x, width, { font: fonts.serif, size: 11, color: INK, lineHeight: 17 });
   w.advance(8);
   for (const paragraph of letterParagraphs(data.body)) {
@@ -473,7 +474,7 @@ export function renderLettreImpact(doc: PDFDocument, fonts: EmbeddedFonts, raw: 
   const width = w.contentWidth;
 
   // ---- Nom sansBold 16 + lieu/date à droite sur la même ligne
-  const name = data.senderName !== "" ? data.senderName : "Candidat";
+  const name = data.senderName !== "" ? data.senderName : pdfLabel("Candidat");
   w.ensure(24);
   const nameBaseline = A4_HEIGHT - w.y - 16;
   w.page.drawText(name, { x, y: nameBaseline, size: 16, font: fonts.sansBold, color: INK });
@@ -502,7 +503,7 @@ export function renderLettreImpact(doc: PDFDocument, fonts: EmbeddedFonts, raw: 
   }
 
   // ---- Objet + double barre orange (épaisse 2.5 pt courte + fine longue)
-  const subjectLines = wrapLines(`Objet : ${defaultSubject(data)}`, fonts.sansBold, 11.5, width);
+  const subjectLines = wrapLines(`${pdfLabel("Objet : ")}${defaultSubject(data)}`, fonts.sansBold, 11.5, width);
   for (let index = 0; index < subjectLines.length; index += 1) {
     const line = subjectLines[index];
     w.ensure(18);
@@ -520,7 +521,7 @@ export function renderLettreImpact(doc: PDFDocument, fonts: EmbeddedFonts, raw: 
   w.advance(18);
 
   // ---- Salutation + corps : PREMIER paragraphe en accroche sansBold 11.5
-  const salutation = data.salutation !== "" ? data.salutation : "Madame, Monsieur,";
+  const salutation = data.salutation !== "" ? data.salutation : pdfLabel("Madame, Monsieur,");
   w.drawLines([salutation], x, width, { font: fonts.sans, size: 10.5, color: INK, lineHeight: 16 });
   w.advance(8);
   const paragraphs = letterParagraphs(data.body);
@@ -563,7 +564,7 @@ export function renderLettreDynamique(doc: PDFDocument, fonts: EmbeddedFonts, ra
   const width = w.contentWidth;
 
   // ---- Nom sansBold 14 + date en sansBold orange vif à droite
-  const name = data.senderName !== "" ? data.senderName : "Candidat";
+  const name = data.senderName !== "" ? data.senderName : pdfLabel("Candidat");
   w.ensure(20);
   const nameBaseline = A4_HEIGHT - w.y - 14;
   w.page.drawText(name, { x, y: nameBaseline, size: 14, font: fonts.sansBold, color: INK });
@@ -620,7 +621,7 @@ export function renderLettreDynamique(doc: PDFDocument, fonts: EmbeddedFonts, ra
   }
 
   // ---- Objet souligné orange vif
-  const subjectLines = wrapLines(`Objet : ${defaultSubject(data)}`, fonts.sansBold, 11, width);
+  const subjectLines = wrapLines(`${pdfLabel("Objet : ")}${defaultSubject(data)}`, fonts.sansBold, 11, width);
   for (const line of subjectLines) {
     w.ensure(17);
     if (line !== "") {
@@ -633,7 +634,7 @@ export function renderLettreDynamique(doc: PDFDocument, fonts: EmbeddedFonts, ra
   w.advance(14);
 
   // ---- Salutation sansBold 12 + corps justifié 10.5 + formule
-  const salutation = data.salutation !== "" ? data.salutation : "Madame, Monsieur,";
+  const salutation = data.salutation !== "" ? data.salutation : pdfLabel("Madame, Monsieur,");
   w.drawLines([salutation], x, width, { font: fonts.sansBold, size: 12, color: INK, lineHeight: 18 });
   w.advance(9);
   for (const paragraph of letterParagraphs(data.body)) {
@@ -685,7 +686,7 @@ export function renderLettreCopywriting(doc: PDFDocument, fonts: EmbeddedFonts, 
   const width = w.contentWidth;
 
   // ---- En-tête : nom + coordonnées alignés sur le corps
-  const name = data.senderName !== "" ? data.senderName : "Candidat";
+  const name = data.senderName !== "" ? data.senderName : pdfLabel("Candidat");
   w.drawLines([name], x, width, { font: fonts.sansBold, size: 13, color: INK, lineHeight: 17 });
   const contactLine = [data.senderEmail, data.senderPhone, data.senderAddress, data.city]
     .filter((part) => part !== "")
@@ -710,7 +711,7 @@ export function renderLettreCopywriting(doc: PDFDocument, fonts: EmbeddedFonts, 
   }
 
   // ---- Titre objet : long tiret cadratin ambre + « Objet : … » sansBold (auto-ajusté)
-  const titleText = `Objet : ${defaultSubject(data)}`;
+  const titleText = `${pdfLabel("Objet : ")}${defaultSubject(data)}`;
   let titleSize = 13;
   let titleLines = wrapLines(titleText, fonts.sansBold, titleSize, width - 30);
   while (titleLines.length > 1 && titleSize > 11.5) {
@@ -729,12 +730,12 @@ export function renderLettreCopywriting(doc: PDFDocument, fonts: EmbeddedFonts, 
   w.advance(18);
 
   // ---- Salutation + corps avec micro-étiquettes AIDA en marge gauche
-  const salutation = data.salutation !== "" ? data.salutation : "Madame, Monsieur,";
+  const salutation = data.salutation !== "" ? data.salutation : pdfLabel("Madame, Monsieur,");
   w.drawLines([salutation], x, width, { font: fonts.sans, size: 10.5, color: INK, lineHeight: 17 });
   w.advance(12);
   const paragraphs = letterParagraphs(data.body);
   paragraphs.forEach((paragraph, index) => {
-    const label = index < AIDA_LABELS.length ? AIDA_LABELS[index] : null;
+    const label = index < AIDA_LABELS.length ? pdfLabel(AIDA_LABELS[index]) : null;
     drawJustifiedParagraphEx(
       w,
       paragraph,
@@ -795,7 +796,7 @@ export function renderLettreAcademique(doc: PDFDocument, fonts: EmbeddedFonts, r
 
   // ---- Expéditeur en haut à gauche (petit serif 9)
   const senderLines = [
-    data.senderName !== "" ? data.senderName : "Candidat",
+    data.senderName !== "" ? data.senderName : pdfLabel("Candidat"),
     data.senderAddress,
     [data.senderPhone, data.senderEmail].filter((part) => part !== "").join(" • "),
   ].filter((part) => part !== "");
@@ -823,7 +824,7 @@ export function renderLettreAcademique(doc: PDFDocument, fonts: EmbeddedFonts, r
   }
 
   // ---- Objet souligné serif
-  const subjectLines = wrapLines(`Objet : ${defaultSubject(data)}`, fonts.serifBold, 11.5, width);
+  const subjectLines = wrapLines(`${pdfLabel("Objet : ")}${defaultSubject(data)}`, fonts.serifBold, 11.5, width);
   for (const line of subjectLines) {
     w.ensure(18);
     if (line !== "") {
@@ -836,7 +837,7 @@ export function renderLettreAcademique(doc: PDFDocument, fonts: EmbeddedFonts, r
   w.advance(18);
 
   // ---- « Madame, Monsieur, » + corps justifié 11.5 serif, interligne 1.6
-  const salutation = data.salutation !== "" ? data.salutation : "Madame, Monsieur,";
+  const salutation = data.salutation !== "" ? data.salutation : pdfLabel("Madame, Monsieur,");
   w.drawLines([salutation], x, width, { font: fonts.serif, size: 11.5, color: INK, lineHeight: 18 });
   w.advance(9);
   for (const paragraph of letterParagraphs(data.body)) {
@@ -866,7 +867,7 @@ export function renderLettreAcademique(doc: PDFDocument, fonts: EmbeddedFonts, r
     w.drawLines([signature], x, width, { font: fonts.serifBold, size: 11.5, color: INK, align: "right", lineHeight: 15 });
   }
   w.advance(18);
-  w.drawLines(["Pièce jointe : curriculum vitæ"], x, width, {
+  w.drawLines([pdfLabel("Pièce jointe : curriculum vitæ")], x, width, {
     font: fonts.serif,
     size: 8.5,
     color: GRAY500,
@@ -887,7 +888,7 @@ export function renderLettreSpontanee(doc: PDFDocument, fonts: EmbeddedFonts, ra
   const width = w.contentWidth;
 
   // ---- En-tête : trait émeraude vertical 2.5 pt à gauche du bloc expéditeur
-  const name = data.senderName !== "" ? data.senderName : "Candidat";
+  const name = data.senderName !== "" ? data.senderName : pdfLabel("Candidat");
   const yStart = w.y;
   w.drawLines([name], x + 12, width - 12, { font: fonts.sansBold, size: 14, color: INK, lineHeight: 19 });
   const contactLine = [data.senderEmail, data.senderPhone, data.senderAddress, data.city]
@@ -916,11 +917,11 @@ export function renderLettreSpontanee(doc: PDFDocument, fonts: EmbeddedFonts, ra
   // ---- Objet « Candidature spontanée — … » avec pastille émeraude devant
   let subjectText: string;
   if (data.subject !== "") {
-    subjectText = /spontan/i.test(data.subject) ? data.subject : `Candidature spontanée — ${data.subject}`;
+    subjectText = /spontan/i.test(data.subject) ? data.subject : `${pdfLabel("Candidature spontanée")} — ${data.subject}`;
   } else {
-    subjectText = data.jobTitle !== "" ? `Candidature spontanée — ${data.jobTitle}` : "Candidature spontanée";
+    subjectText = data.jobTitle !== "" ? `${pdfLabel("Candidature spontanée")} — ${data.jobTitle}` : pdfLabel("Candidature spontanée");
   }
-  const subjectLines = wrapLines(`Objet : ${subjectText}`, fonts.sansBold, 11, width - 10);
+  const subjectLines = wrapLines(`${pdfLabel("Objet : ")}${subjectText}`, fonts.sansBold, 11, width - 10);
   for (let index = 0; index < subjectLines.length; index += 1) {
     const line = subjectLines[index];
     w.ensure(17);
@@ -936,7 +937,7 @@ export function renderLettreSpontanee(doc: PDFDocument, fonts: EmbeddedFonts, ra
   w.advance(12);
 
   // ---- Salutation + corps standard + formule + signature
-  const salutation = data.salutation !== "" ? data.salutation : "Madame, Monsieur,";
+  const salutation = data.salutation !== "" ? data.salutation : pdfLabel("Madame, Monsieur,");
   w.drawLines([salutation], x, width, { font: fonts.sans, size: 10.5, color: INK, lineHeight: 16 });
   w.advance(8);
   for (const paragraph of letterParagraphs(data.body)) {
@@ -985,7 +986,7 @@ export function renderLettreRelance(doc: PDFDocument, fonts: EmbeddedFonts, raw:
   const width = w.contentWidth;
 
   // ---- Expéditeur compact à gauche + date à droite sur la même ligne
-  const name = data.senderName !== "" ? data.senderName : "Candidat";
+  const name = data.senderName !== "" ? data.senderName : pdfLabel("Candidat");
   const dateText = letterDateLine(data);
   w.ensure(16);
   const headerBaseline = A4_HEIGHT - w.y - 11;
@@ -1015,10 +1016,10 @@ export function renderLettreRelance(doc: PDFDocument, fonts: EmbeddedFonts, raw:
   const subjectValue = defaultSubject(data);
   const relanceValue = /relance/i.test(subjectValue) ? subjectValue : `Relance — ${subjectValue}`;
   const entries: Array<{ label: string; value: string }> = [
-    { label: "Objet : ", value: fitOneLine(relanceValue, fonts.sans, 9.5, width - 96) },
+    { label: pdfLabel("Objet : "), value: fitOneLine(relanceValue, fonts.sans, 9.5, width - 96) },
   ];
   if (data.jobTitle !== "") {
-    entries.push({ label: "Poste : ", value: fitOneLine(data.jobTitle, fonts.sans, 9.5, width - 96) });
+    entries.push({ label: pdfLabel("Poste : "), value: fitOneLine(data.jobTitle, fonts.sans, 9.5, width - 96) });
   }
   const boxPad = 8;
   const lineHeight = 13;
@@ -1037,7 +1038,7 @@ export function renderLettreRelance(doc: PDFDocument, fonts: EmbeddedFonts, raw:
   w.advance(boxHeight + 20);
 
   // ---- Salutation + corps normal + formule + signature
-  const salutation = data.salutation !== "" ? data.salutation : "Madame, Monsieur,";
+  const salutation = data.salutation !== "" ? data.salutation : pdfLabel("Madame, Monsieur,");
   w.drawLines([salutation], x, width, { font: fonts.sans, size: 10.5, color: INK, lineHeight: 16 });
   w.advance(8);
   for (const paragraph of letterParagraphs(data.body)) {
@@ -1068,7 +1069,7 @@ export function renderLettreStage(doc: PDFDocument, fonts: EmbeddedFonts, raw: L
   const width = w.contentWidth;
 
   // ---- « CANDIDATURE DE STAGE » en petites capitales espacées vertes centrées
-  w.drawLines([spacedCaps("Candidature de stage")], x, width, {
+  w.drawLines([spacedCaps(pdfLabel("Candidature de stage"))], x, width, {
     font: fonts.sansBold,
     size: 7.5,
     color: VERT,
@@ -1076,7 +1077,7 @@ export function renderLettreStage(doc: PDFDocument, fonts: EmbeddedFonts, raw: L
     lineHeight: 10,
   });
   w.advance(3);
-  const name = data.senderName !== "" ? data.senderName : "Candidat";
+  const name = data.senderName !== "" ? data.senderName : pdfLabel("Candidat");
   w.drawLines(wrapLines(name, fonts.sansBold, 15, width).slice(0, 2), x, width, {
     font: fonts.sansBold,
     size: 15,
@@ -1118,9 +1119,9 @@ export function renderLettreStage(doc: PDFDocument, fonts: EmbeddedFonts, raw: L
     data.subject !== ""
       ? data.subject
       : data.jobTitle !== ""
-        ? `Candidature de stage — ${data.jobTitle}`
-        : "Candidature de stage";
-  const subjectLines = wrapLines(`Objet : ${stageSubject}`, fonts.sansBold, 11, width);
+        ? `${pdfLabel("Candidature de stage")} — ${data.jobTitle}`
+        : pdfLabel("Candidature de stage");
+  const subjectLines = wrapLines(`${pdfLabel("Objet : ")}${stageSubject}`, fonts.sansBold, 11, width);
   for (const line of subjectLines) {
     w.ensure(17);
     if (line !== "") {
@@ -1133,7 +1134,7 @@ export function renderLettreStage(doc: PDFDocument, fonts: EmbeddedFonts, raw: L
   w.advance(14);
 
   // ---- Salutation + corps + formule + signature
-  const salutation = data.salutation !== "" ? data.salutation : "Madame, Monsieur,";
+  const salutation = data.salutation !== "" ? data.salutation : pdfLabel("Madame, Monsieur,");
   w.drawLines([salutation], x, width, { font: fonts.sans, size: 10.5, color: INK, lineHeight: 16 });
   w.advance(8);
   for (const paragraph of letterParagraphs(data.body)) {
@@ -1164,7 +1165,7 @@ export function renderLettrePremium(doc: PDFDocument, fonts: EmbeddedFonts, raw:
 
   // ---- Bande supérieure charbon : nom blanc à gauche, coordonnées blanches à droite
   firstPage.drawRectangle({ x: 0, y: A4_HEIGHT - BAND, width: A4_WIDTH, height: BAND, color: CHARBON });
-  const name = data.senderName !== "" ? data.senderName : "Candidat";
+  const name = data.senderName !== "" ? data.senderName : pdfLabel("Candidat");
   firstPage.drawText(fitOneLine(name, fonts.sansBold, 15, A4_WIDTH - 112 - 160), {
     x: 56,
     y: A4_HEIGHT - 38,
@@ -1208,7 +1209,7 @@ export function renderLettrePremium(doc: PDFDocument, fonts: EmbeddedFonts, raw:
   }
 
   // ---- Objet avec double filet or (fin long + épais court)
-  const subjectLines = wrapLines(`Objet : ${defaultSubject(data)}`, fonts.serifBold, 11.5, width);
+  const subjectLines = wrapLines(`${pdfLabel("Objet : ")}${defaultSubject(data)}`, fonts.serifBold, 11.5, width);
   for (let index = 0; index < subjectLines.length; index += 1) {
     const line = subjectLines[index];
     w.ensure(18);
@@ -1226,7 +1227,7 @@ export function renderLettrePremium(doc: PDFDocument, fonts: EmbeddedFonts, raw:
   w.advance(18);
 
   // ---- Salutation + corps serif justifié + formule
-  const salutation = data.salutation !== "" ? data.salutation : "Madame, Monsieur,";
+  const salutation = data.salutation !== "" ? data.salutation : pdfLabel("Madame, Monsieur,");
   w.drawLines([salutation], x, width, { font: fonts.serif, size: 11, color: INK, lineHeight: 17 });
   w.advance(8);
   for (const paragraph of letterParagraphs(data.body)) {

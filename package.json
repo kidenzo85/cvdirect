@@ -3,7 +3,10 @@
   "version": "0.2.1",
   "private": true,
   "scripts": {
-    "dev": "next dev -p 3000 2>&1 | tee dev.log",
+    "dev": "bash scripts/env-guard.sh; next dev -p 3000 2>&1 | tee dev.log",
+    "env:guard": "bash scripts/env-guard.sh",
+    "env:backup": "bash scripts/env-backup.sh",
+    "env:restore": "bash scripts/env-guard.sh",
     "postinstall": "cp -f node_modules/@napi-rs/canvas-linux-x64-gnu/skia.linux-x64-gnu.node node_modules/@napi-rs/canvas/ 2>/dev/null || true",
     "build": "next build && cp -r .next/static .next/standalone/.next/ && cp -r public .next/standalone/",
     "start": "NODE_ENV=production bun .next/standalone/server.js 2>&1 | tee server.log",

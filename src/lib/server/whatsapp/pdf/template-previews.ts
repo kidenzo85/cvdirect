@@ -14,6 +14,7 @@
 import type { WTemplateCategory } from "@/lib/wa-templates";
 import { waTemplateById, waTemplateInCategory } from "@/lib/wa-templates";
 import type { CvData, LetterData } from "@/lib/types";
+import { t, type BotLang } from "../i18n";
 import {
   generateCvDocumentPdf,
   generateDemandeDocumentPdf,
@@ -185,6 +186,172 @@ export const SAMPLE_DEMANDE: DemandeData = {
 };
 
 // ------------------------------------------------------------
+// Échantillons de démonstration ANGLAIS (aperçus non français —
+// traduction fidèle des échantillons FR : mêmes ids, mêmes dates).
+// Les libellés STRUCTURELS restent traduits dans la langue demandée
+// via pdf/labels.ts ; es/pt/it/de voient donc le contenu anglais +
+// leurs libellés locaux (l'aperçu illustre le DESIGN du template).
+// ------------------------------------------------------------
+
+/** CV complet réaliste — version anglaise (Awa Ndiaye, Douala). */
+export const SAMPLE_CV_EN: CvData = {
+  id: null,
+  fullName: "Awa Ndiaye",
+  jobTitle: "Digital Project Manager",
+  email: "awa.ndiaye@gmail.com",
+  phone: "+237 6 99 12 34 56",
+  address: "Rue 1.234, quartier Bonapriso",
+  city: "Douala",
+  postalCode: "",
+  country: "Cameroon",
+  website: "",
+  linkedin: "",
+  summary:
+    "Digital project manager with 8 years of experience in Cameroonian telecoms and fintechs. " +
+    "Specialist in multi-channel delivery: digital campaigns, mobile product launches, analytics. " +
+    "Recognized for budgetary rigor and cross-functional management of multidisciplinary teams.",
+  experiences: [
+    {
+      id: "exp-1",
+      position: "Digital Project Manager",
+      company: "MTN Cameroun",
+      city: "Douala",
+      startDate: "03/2021",
+      endDate: "",
+      current: true,
+      description:
+        "Delivery of 12 digital campaigns per year on a 45 million XAF budget.\n" +
+        "+38% open rate of digital channels in 18 months.\n" +
+        "Cross-functional management of a team of 7.",
+    },
+    {
+      id: "exp-2",
+      position: "Digital Communication Manager",
+      company: "Orange Cameroun",
+      city: "Douala",
+      startDate: "06/2018",
+      endDate: "02/2021",
+      current: false,
+      description:
+        "Redesign of the institutional website: +62% monthly traffic in the first year.\n" +
+        "Launch of 3 mobile products totalling 500,000 downloads.",
+    },
+    {
+      id: "exp-3",
+      position: "Junior Web Project Officer",
+      company: "Bocom Digital",
+      city: "Douala",
+      startDate: "09/2016",
+      endDate: "05/2018",
+      current: false,
+      description:
+        "Delivery of 24 SME showcase websites with no contractual delay.\n" +
+        "Automation of client reporting (15 hours saved per month).",
+    },
+  ],
+  education: [
+    {
+      id: "edu-1",
+      degree: "Master's in Digital Communication",
+      school: "University of Douala",
+      city: "Douala",
+      startDate: "2014",
+      endDate: "2016",
+      description: "Thesis: mobile money adoption by central market traders.",
+    },
+    {
+      id: "edu-2",
+      degree: "Bachelor's in Information & Communication",
+      school: "University of Yaoundé I",
+      city: "Yaoundé",
+      startDate: "2011",
+      endDate: "2014",
+      description: "",
+    },
+  ],
+  skills: [
+    { id: "sk-1", name: "Project management", level: 5 },
+    { id: "sk-2", name: "Digital marketing", level: 5 },
+    { id: "sk-3", name: "Social media", level: 5 },
+    { id: "sk-4", name: "Analytics & reporting", level: 4 },
+    { id: "sk-5", name: "SEO / SEA", level: 4 },
+    { id: "sk-6", name: "Team management", level: 4 },
+    { id: "sk-7", name: "UX writing", level: 3 },
+    { id: "sk-8", name: "Video editing", level: 3 },
+  ],
+  languages: [
+    { id: "lg-1", name: "French", level: "Native speaker" },
+    { id: "lg-2", name: "English", level: "Fluent (C1)" },
+    { id: "lg-3", name: "Spanish", level: "Intermediate (B1-B2)" },
+  ],
+  interests: [],
+  certifications: [],
+  template: "classique",
+  accentColor: "emerald",
+  photoBase64: undefined,
+};
+
+/** Lettre de motivation complète réaliste — version anglaise. */
+export const SAMPLE_LETTER_EN: LetterData = {
+  id: null,
+  senderName: "Awa Ndiaye",
+  senderAddress: "Rue 1.234, Bonapriso district, Douala",
+  senderEmail: "awa.ndiaye@gmail.com",
+  senderPhone: "+237 6 99 12 34 56",
+  recipientName: "Mr Paul Ekambi",
+  recipientCompany: "Silicon Mountain SARL",
+  recipientAddress: "Bonamousadi, Douala, Cameroon",
+  jobTitle: "Digital Project Manager",
+  company: "Silicon Mountain",
+  subject: "Application for the Digital Project Manager position",
+  tone: "professionnel",
+  city: "Douala",
+  salutation: "Dear Sir or Madam,",
+  body:
+    "With eight years of experience delivering digital projects for major Cameroonian telecom operators, " +
+    "I would like to bring my energy and rigor to Silicon Mountain. Your positioning on fintech solutions " +
+    "for local SMEs matches exactly the field I know best, and your recent launches show an ambition that " +
+    "speaks to me.\n\n" +
+    "At MTN Cameroun, I delivered twelve digital campaigns a year on an annual budget of 45 million XAF, " +
+    "with digital channel open rates up 38% in eighteen months. I also led the launch of three mobile " +
+    "products that now total more than 500,000 downloads, coordinating marketing, technical and field " +
+    "teams.\n\n" +
+    "I would be glad to discuss how I can contribute to your next launches. I am available for an " +
+    "interview at your convenience, including remotely.",
+  closing: "Yours faithfully,",
+  signature: "Awa Ndiaye",
+};
+
+/** Demande d'emploi administrative réaliste — version anglaise. */
+export const SAMPLE_DEMANDE_EN: DemandeData = {
+  applicantName: "Awa Ndiaye",
+  address: "Rue 1.234, Bonapriso district, Douala",
+  city: "Douala",
+  phone: "+237 6 99 12 34 56",
+  email: "awa.ndiaye@gmail.com",
+  position: "Digital Project Officer",
+  company: "National Social Insurance Fund",
+  recipient: "The General Manager",
+  objet: "Job application — Digital Project Officer position",
+  body:
+    "I have the honour of respectfully applying for a digital project officer position within your " +
+    "esteemed institution.\n\n" +
+    "Holder of a master's degree in digital communication from the University of Douala, I have eight " +
+    "years of experience delivering digital projects, notably within leading telecom operators. I led " +
+    "twelve digital campaigns a year on a 45 million XAF budget and took part in the launch of three " +
+    "mobile products exceeding 500,000 downloads.\n\n" +
+    "In the hope that my application catches your attention, I remain at your entire disposal for any " +
+    "interview you may grant me.",
+  attachments: "Curriculum Vitae; copies of diplomas; birth certificate; 4×4 photo",
+  highlights: [
+    "Eight years of experience in digital project management",
+    "Master's in digital communication (University of Douala)",
+    "Three mobile products launched — 500,000 combined downloads",
+    "Immediate availability in Douala",
+  ],
+};
+
+// ------------------------------------------------------------
 // Chargement dynamique @napi-rs/canvas (pattern renderFirstPagePng)
 // ------------------------------------------------------------
 
@@ -209,31 +376,38 @@ const previewCache = new Map<string, Promise<Buffer | null>>();
 const gridCache = new Map<string, Promise<Buffer | null>>();
 
 /** Génère le PDF d'échantillon de la catégorie (données de démonstration pures). */
-async function generateSamplePdf(category: WTemplateCategory, templateId: string): Promise<Uint8Array> {
-  if (category === "cv") return generateCvDocumentPdf(SAMPLE_CV, templateId);
-  if (category === "lettre") return generateLetterDocumentPdf(SAMPLE_LETTER, templateId);
-  return generateDemandeDocumentPdf(SAMPLE_DEMANDE, templateId);
+async function generateSamplePdf(category: WTemplateCategory, templateId: string, lang?: BotLang): Promise<Uint8Array> {
+  const sampleLang: BotLang = lang ?? "fr";
+  // fr (ou absent) → échantillons français ; toute autre langue →
+  // échantillons anglais (les libellés restent dans la langue demandée).
+  if (category === "cv") {
+    return generateCvDocumentPdf(sampleLang === "fr" ? SAMPLE_CV : SAMPLE_CV_EN, templateId, sampleLang);
+  }
+  if (category === "lettre") {
+    return generateLetterDocumentPdf(sampleLang === "fr" ? SAMPLE_LETTER : SAMPLE_LETTER_EN, templateId, sampleLang);
+  }
+  return generateDemandeDocumentPdf(sampleLang === "fr" ? SAMPLE_DEMANDE : SAMPLE_DEMANDE_EN, templateId, sampleLang);
 }
 
 /**
  * Aperçu PNG individuel d'un template (1re page, échelle 0.75 —
- * identique à l'aperçu anti-coût WhatsApp). Retourne `null` si le
- * template n'existe pas dans la catégorie ou si le rendu échoue :
- * JAMAIS d'exception (log serveur uniquement).
+ * identique à l'aperçu anti-coût WhatsApp) dans la langue de session.
+ * Retourne `null` si le template n'existe pas dans la catégorie ou si
+ * le rendu échoue : JAMAIS d'exception (log serveur uniquement).
  */
-export function getTemplatePreview(category: WTemplateCategory, templateId: string): Promise<Buffer | null> {
+export function getTemplatePreview(category: WTemplateCategory, templateId: string, lang?: BotLang): Promise<Buffer | null> {
   // Id inconnu / hors catégorie → null immédiat (pas de cache négatif).
   if (waTemplateInCategory(templateId, category) === undefined) {
     return Promise.resolve(null);
   }
 
-  const key = `${category}:${templateId}`;
+  const key = `${category}:${templateId}:${lang ?? "fr"}`;
   const cached = previewCache.get(key);
   if (cached) return cached;
 
   const promise = (async (): Promise<Buffer | null> => {
     try {
-      const pdfBytes = await generateSamplePdf(category, templateId);
+      const pdfBytes = await generateSamplePdf(category, templateId, lang);
       return await renderFirstPagePng(pdfBytes, 0.75);
     } catch (error) {
       console.error(`getTemplatePreview(${key}) : échec de rendu —`, error);
@@ -305,7 +479,7 @@ interface GridCell {
 }
 
 /** Dessine la grille complète sur un canvas neuf (échelle 1). */
-async function drawGridCanvas(cells: readonly GridCell[]): Promise<NapiCanvas> {
+async function drawGridCanvas(cells: readonly GridCell[], unavailableLabel: string): Promise<NapiCanvas> {
   const { createCanvas, loadImage } = await importNapiCanvas();
   const columns = 2;
   const rows = Math.max(1, Math.ceil(cells.length / columns));
@@ -361,7 +535,7 @@ async function drawGridCanvas(cells: readonly GridCell[]): Promise<NapiCanvas> {
       ctx.font = GRID_FONTS.unavailable;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText("Indisponible", cellX + GRID.cellWidth / 2, cellY + GRID.cellHeight / 2);
+      ctx.fillText(unavailableLabel, cellX + GRID.cellWidth / 2, cellY + GRID.cellHeight / 2);
     }
 
     // Badge numéro émeraude (carré arrondi, coin haut-gauche de la cellule).
@@ -417,17 +591,19 @@ async function rescaleCanvas(source: NapiCanvas, factor: number): Promise<NapiCa
 /**
  * Grille composite PNG (2 colonnes × 3 rangées) des templates donnés,
  * numérotés 1-6 dans l'ordre du tableau, noms affichés sous chaque
- * cellule. Plafond base64 350 000 caractères garanti (re-scale 0.85
+ * cellule (noms du catalogue — propres au produit), dans la langue de
+ * session. Plafond base64 350 000 caractères garanti (re-scale 0.85
  * automatique). Retourne `null` en cas d'échec : JAMAIS d'exception.
  */
 export async function getTemplateGridPreview(
   category: WTemplateCategory,
   templateIds: readonly string[],
+  lang?: BotLang,
 ): Promise<Buffer | null> {
   const ids = templateIds.filter((id) => waTemplateInCategory(id, category) !== undefined).slice(0, GRID_MAX_CELLS);
   if (ids.length === 0) return null;
 
-  const key = `grid:${category}:${ids.join(",")}`;
+  const key = `grid:${category}:${ids.join(",")}:${lang ?? "fr"}`;
   const cached = gridCache.get(key);
   if (cached) return cached;
 
@@ -436,11 +612,11 @@ export async function getTemplateGridPreview(
       // Aperçus individuels (cache partagé avec getTemplatePreview).
       const cells: GridCell[] = [];
       for (let index = 0; index < ids.length; index += 1) {
-        cells.push({ number: index + 1, templateId: ids[index], png: await getTemplatePreview(category, ids[index]) });
+        cells.push({ number: index + 1, templateId: ids[index], png: await getTemplatePreview(category, ids[index], lang) });
       }
 
       // Dessin + plafond base64 (re-scale 0.85 tant que trop lourd).
-      let canvas = await drawGridCanvas(cells);
+      let canvas = await drawGridCanvas(cells, t(lang ?? "fr", "gallery.unavailable"));
       let png = await canvas.encode("png");
       let attempts = 0;
       while (png.toString("base64").length > GRID_BASE64_CHAR_CAP && attempts < 3) {

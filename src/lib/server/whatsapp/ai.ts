@@ -10,6 +10,32 @@
 import { randomUUID } from "node:crypto";
 import { relayComplete, relayVision } from "@/lib/server/ai-relay";
 import type { Education, Experience, LanguageItem, SkillItem } from "@/lib/types";
+import { DEFAULT_LANG, docLangOf, langName, type BotLang } from "./i18n";
+
+// ------------------------------------------------------------
+// Langue de sortie des DOCUMENTS IA (Task 24 — prompts i18n)
+// ------------------------------------------------------------
+
+/** Langue de sortie effective pour un DOCUMENT (le PDF est en polices
+ *  latines : une session arabe produit un document ANGLAIS traduit). */
+function outputDocLang(lang?: BotLang): BotLang {
+  return lang ?? DEFAULT_LANG;
+}
+
+/** Instruction ajoutée aux prompts pour fixer la langue des valeurs. */
+function languageInstruction(lang: BotLang): string {
+  if (lang === "fr") {
+    return "Écris TOUJOURS les valeurs textuelles en français impeccable.";
+  }
+  if (lang === "en") {
+    return "ALWAYS write all textual values in impeccable professional English.";
+  }
+  if (lang === "ar") {
+    // Polices latines uniquement : le document final est en anglais.
+    return "ALWAYS write all textual values in impeccable professional English (the CV templates only support Latin scripts): translate the candidate's Arabic content into natural professional English, keeping proper nouns (names, companies, places) as written.";
+  }
+  return `ALWAYS write all textual values in impeccable professional ${langName(lang)} (language code "${lang}"). Keep proper nouns (names, companies, places) as written by the candidate.`;
+}
 
 /** Appel LLM via le relais (OpenRouter → z-ai). */
 async function complete(system: string, user: string): Promise<string> {
@@ -154,18 +180,20 @@ function asLevel(value: unknown): number {
 }
 
 const MONTHS = [
-  ["janvier", "janv", "jan"],
-  ["fevrier", "fevr", "fv"],
-  ["mars", "mar"],
-  ["avril", "avr"],
-  ["mai"],
-  ["juin"],
-  ["juillet", "juil"],
-  ["aout", "aou"],
-  ["septembre", "sept", "sep"],
-  ["octobre", "oct"],
-  ["novembre", "nov"],
-  ["decembre", "dec"],
+  // Formes françaises (désaccentuées) PUIS anglaises — « March 2019 » /
+  // « June 2018 » se normalisent aussi en MM/AAAA (Task 24 i18n).
+  ["janvier", "janv", "jan", "january"],
+  ["fevrier", "fevr", "fv", "february"],
+  ["mars", "mar", "march"],
+  ["avril", "avr", "april"],
+  ["mai", "may"],
+  ["juin", "june"],
+  ["juillet", "juil", "july"],
+  ["aout", "aou", "august", "aug"],
+  ["septembre", "sept", "sep", "september"],
+  ["octobre", "oct", "october"],
+  ["novembre", "nov", "november"],
+  ["decembre", "dec", "december"],
 ];
 
 function deaccent(text: string): string {
@@ -175,7 +203,10 @@ function deaccent(text: string): string {
 /** Vrai si le texte évoque le poste actuel (aujourd'hui / présent). */
 export function isCurrentKeyword(raw: string): boolean {
   const text = deaccent(raw.toLowerCase());
-  return /\b(aujourd ?'?(?:hui|h)|present|actuel|en cours|maintenant|current|now)\b/.test(text);
+  // Task 24 : marqueurs d'emploi actuel multilingues — « today » (prompt
+  // anglais), « hoy » (es), « hoje » (pt), « oggi » (it), « heute » (de)
+  // rejoignent « aujourd'hui ». Additif, sans effet sur le français.
+  return /\b(aujourd ?'?(?:hui|h)|present|presently|actuel|en cours|maintenant|current|now|today|hoy|hoje|oggi|heute)\b/.test(text);
 }
 
 /**
@@ -346,14 +377,22 @@ const CV_EXTRACTION_SYSTEM = [
   "IMPORTANT : dans les valeurs JSON, les sauts de ligne doivent être échappés \\n (jamais de retour à la ligne brut).",
   "Consignes : dates MM/AAAA si possible (AAAA seul sinon) ; « realisations » = une par ligne \\n, max 4 ;",
   "summary max 40 mots ; max 8 expériences et 8 formations.",
-  "N'INVENTE JAMAIS de données absentes. Libellés en français impeccable.",
+  "N'INVENTE JAMAIS de données absentes.",
 ].join(" ");
 
-/** Extrait un CV structuré depuis un texte brut (copier-coller / PDF). */
-export async function extractCvFromText(rawText: string): Promise<ExtractedCv> {
+/** System prompt d'extraction CV : base fixe + instruction de langue de
+ *  sortie. Sans `lang` (ou fr) : valeurs en français impeccable —
+ *  comportement historique strictement identique. */
+function cvExtractionSystem(lang?: BotLang): string {
+  return `${CV_EXTRACTION_SYSTEM} ${languageInstruction(outputDocLang(lang))}`;
+}
+
+/** Extrait un CV structuré depuis un texte brut (copier-coller / PDF).
+ *  `lang` : langue de session — langue des valeurs produites (défaut fr). */
+export async function extractCvFromText(rawText: string, lang?: BotLang): Promise<ExtractedCv> {
   const clipped = cap(rawText, 12_000);
   const raw = await complete(
-    CV_EXTRACTION_SYSTEM,
+    cvExtractionSystem(lang),
     `Texte brut du CV :\n"""\n${clipped}\n"""\nExtrais le CV au format JSON imposé.`,
   );
   const parsed = extractJsonObject(raw);
@@ -363,10 +402,11 @@ export async function extractCvFromText(rawText: string): Promise<ExtractedCv> {
   return coerceExtractedCv(parsed);
 }
 
-/** Extrait un CV structuré depuis une photo (VLM). */
-export async function extractCvFromImage(imageBase64: string, mime: string): Promise<ExtractedCv> {
+/** Extrait un CV structuré depuis une photo (VLM).
+ *  `lang` : langue de session — langue des valeurs produites (défaut fr). */
+export async function extractCvFromImage(imageBase64: string, mime: string, lang?: BotLang): Promise<ExtractedCv> {
   const raw = await completeVision(
-    CV_EXTRACTION_SYSTEM,
+    cvExtractionSystem(lang),
     "Photo d'un CV ci-dessous. Lis-le avec précision (accents compris) et extrais-le au format JSON imposé.",
     imageBase64,
     mime,
@@ -398,10 +438,10 @@ const CV_VOICE_EXTRACTION_ADDENDUM = [
  * vocale (parcours raconté à la voix). Le prompt tolère les mots
  * vides et sublime la formulation sans jamais inventer de faits.
  */
-export async function extractCvFromVoiceText(transcript: string): Promise<ExtractedCv> {
+export async function extractCvFromVoiceText(transcript: string, lang?: BotLang): Promise<ExtractedCv> {
   const clipped = cap(transcript, 12_000);
   const raw = await complete(
-    `${CV_EXTRACTION_SYSTEM} ${CV_VOICE_EXTRACTION_ADDENDUM}`,
+    `${cvExtractionSystem(lang)} ${CV_VOICE_EXTRACTION_ADDENDUM}`,
     `Transcription du message vocal (parcours dicté par le candidat) :\n"""\n${clipped}\n"""\nExtrais et sublime le CV au format JSON imposé.`,
   );
   const parsed = extractJsonObject(raw);
@@ -411,12 +451,21 @@ export async function extractCvFromVoiceText(transcript: string): Promise<Extrac
   return coerceExtractedCv(parsed);
 }
 
-/** Transcrit une offre d'emploi photographiée (VLM) en texte français. */
-export async function extractOfferText(imageBase64: string, mime: string): Promise<string> {
+/** Transcrit une offre d'emploi photographiée (VLM). La transcription est
+ *  FIDÈLE : l'offre est restituée dans SA langue d'origine (meilleur input
+ *  pour la rédaction des documents en aval — la rédaction suivra ensuite
+ *  la langue de sortie demandée, indépendamment de celle de l'offre). */
+export async function extractOfferText(
+  imageBase64: string,
+  mime: string,
+  /** Réservé aux évolutions futures (contrat d'appel i18n commun aux
+   *  fonctions IA) : n'influence volontairement pas la transcription. */
+  lang?: BotLang,
+): Promise<string> {
   const raw = await completeVision(
     [
       "Tu transcris fidèlement des offres d'emploi photographiées ou captures d'écran.",
-      "Restitue le texte complet de l'offre en français, en conservant la structure (intitulé, entreprise, missions, profil requis).",
+      "Restitue le texte complet de l'offre dans SA langue d'origine, en conservant la structure (intitulé, entreprise, missions, profil requis).",
       "Réponds UNIQUEMENT par le texte transcrit, sans commentaire ni markdown.",
     ].join(" "),
     "Transcris cette offre d'emploi.",
@@ -445,6 +494,8 @@ export interface DraftCoverLetterInput {
   applicantName?: string;
   keySkills?: string;
   tone?: LetterTone;
+  /** Langue de session — langue de sortie de la lettre (défaut fr). */
+  lang?: BotLang;
 }
 
 export interface DraftedLetter {
@@ -454,9 +505,43 @@ export interface DraftedLetter {
   closing: string;
 }
 
-/** Rédige un brouillon de lettre de motivation (JSON strict, ton paramétrable). */
+/** Valeurs de repli d'une lettre (JSON IA illisible) : françaises pour un
+ *  document français, ANGLAISES sinon (une session arabe produit un document
+ *  anglais — polices latines ; repli anglais ponctuel acceptable pour
+ *  es/pt/it/de, l'IA réussit presque toujours). */
+function letterFallbacks(
+  lang: BotLang | undefined,
+  jobTitle: string,
+): { subject: string; salutation: string; closing: string } {
+  if (docLangOf(lang ?? DEFAULT_LANG) === "fr") {
+    return {
+      subject: `Candidature au poste de ${jobTitle}`,
+      salutation: "Madame, Monsieur,",
+      closing: "Je vous prie d'agréer, Madame, Monsieur, l'expression de mes salutations distinguées.",
+    };
+  }
+  return {
+    subject: `Application for the ${jobTitle} position`,
+    salutation: "Dear Sir or Madam,",
+    closing: "Yours faithfully,",
+  };
+}
+
+/** Rédige un brouillon de lettre de motivation (JSON strict, ton
+ *  paramétrable) dans la langue de session (défaut fr : identique avant). */
 export async function draftCoverLetter(input: DraftCoverLetterInput): Promise<DraftedLetter> {
   const tone: LetterTone = input.tone ?? "professionnel";
+  const docLang = outputDocLang(input.lang);
+  const isFr = docLang === "fr";
+  const subjectLine = isFr
+    ? "Le sujet commence par « Candidature au poste de … »."
+    : "The subject is a short application headline in the output language.";
+  const salutationLine = isFr
+    ? "La salutation tient compte du destinataire s'il est connu (sinon « Madame, Monsieur, »)."
+    : "The salutation adapts to the recipient when known (otherwise the standard formal salutation of the output language).";
+  const languageLine = isFr
+    ? "Écris TOUJOURS en français impeccable."
+    : `${languageInstruction(docLang)} The letter follows the standard cover-letter conventions of that language (salutation, closing formula, subject line).`;
 
   const system = [
     "Tu es un expert francophone du recrutement et de la rédaction de lettres de motivation.",
@@ -465,11 +550,11 @@ export async function draftCoverLetter(input: DraftCoverLetterInput): Promise<Dr
     '{"subject": "chaîne courte", "salutation": "chaîne courte", "body": "chaîne longue", "closing": "chaîne courte"}',
     "Contraintes du body : 3 à 4 paragraphes séparés par des sauts de ligne doubles (\\n\\n),",
     "200 à 320 mots au total, sans titres, sans listes, sans markdown, sans guillemets autour des paragraphes.",
-    "Le sujet commence par « Candidature au poste de … ».",
-    "La salutation tient compte du destinataire s'il est connu (sinon « Madame, Monsieur, »).",
+    subjectLine,
+    salutationLine,
     "La formule de politesse est classique et complète.",
     "S'il est fourni, appuie-toi sur l'offre pour cibler précisément les attendus du poste.",
-    "Écris TOUJOURS en français impeccable.",
+    languageLine,
   ].join(" ");
 
   const user = [
@@ -487,25 +572,23 @@ export async function draftCoverLetter(input: DraftCoverLetterInput): Promise<Dr
 
   const raw = await complete(system, user);
   const parsed = extractJsonObject(raw);
+  const fallback = letterFallbacks(input.lang, input.jobTitle);
 
   if (parsed) {
     return {
-      subject: asStr(parsed.subject, `Candidature au poste de ${input.jobTitle}`),
-      salutation: asStr(parsed.salutation, "Madame, Monsieur,"),
+      subject: asStr(parsed.subject, fallback.subject),
+      salutation: asStr(parsed.salutation, fallback.salutation),
       body: asStr(parsed.body).slice(0, 6000),
-      closing: asStr(
-        parsed.closing,
-        "Je vous prie d'agréer, Madame, Monsieur, l'expression de mes salutations distinguées.",
-      ),
+      closing: asStr(parsed.closing, fallback.closing),
     };
   }
 
   // Repli défensif : réponse non JSON exploitable.
   return {
-    subject: `Candidature au poste de ${input.jobTitle}`,
-    salutation: "Madame, Monsieur,",
+    subject: fallback.subject,
+    salutation: fallback.salutation,
     body: cap(raw, 6000),
-    closing: "Je vous prie d'agréer, Madame, Monsieur, l'expression de mes salutations distinguées.",
+    closing: fallback.closing,
   };
 }
 
@@ -532,6 +615,9 @@ export interface DraftDemandeInput {
   points?: string;
   applicantName?: string;
   tone?: DemandeTone;
+  /** Langue de session — langue de sortie de la demande (défaut fr ;
+   *  une session arabe produit une demande en ANGLAIS administratif). */
+  lang?: BotLang;
 }
 
 export interface DraftedDemande {
@@ -543,23 +629,53 @@ export interface DraftedDemande {
   highlights: string[];
 }
 
-/** Rédige une demande d'emploi administrative (JSON strict, ton paramétrable). */
+/** Valeurs de repli d'une demande (JSON IA illisible) : objet français
+ *  pour un document français, ANGLAIS sinon (arabe → document anglais). */
+function demandeFallback(lang: BotLang | undefined, position: string): { objet: string } {
+  if (docLangOf(lang ?? DEFAULT_LANG) === "fr") {
+    return { objet: `Demande d'emploi — Poste de ${position}` };
+  }
+  return { objet: `Job application — ${position} position` };
+}
+
+/** Rédige une demande d'emploi administrative (JSON strict, ton
+ *  paramétrable) dans la langue de session (défaut fr : identique avant). */
 export async function draftDemandeLetter(input: DraftDemandeInput): Promise<DraftedDemande> {
   const tone: DemandeTone = input.tone ?? "respectueux";
+  const docLang = outputDocLang(input.lang);
+  const isFr = docLang === "fr";
+  const objetLine = isFr
+    ? "Contraintes de l'objet : « Demande d'emploi — Poste de … » (ou « Demande de stage — … » si le contexte l'indique)."
+    : 'Objet constraints: a short administrative subject line in the output language ("Job application — … position" style).';
+  const bodyLines = isFr
+    ? [
+        "Contraintes du body : 3 paragraphes séparés par des sauts de ligne doubles (\\n\\n), 120 à 220 mots au total,",
+        "sans titres, sans listes, sans markdown. Le premier paragraphe ouvre par la formule protocolaire consacrée",
+        "(« J'ai l'honneur de… »). Le dernier exprime la disponibilité pour un entretien.",
+      ]
+    : [
+        "Body constraints: 3 paragraphs separated by double line breaks (\\n\\n), 120 to 220 words in total,",
+        "no titles, no lists, no markdown. The first paragraph opens with the formal protocol opening customary",
+        "for employment applications in the output language. The last paragraph expresses availability for an interview.",
+      ];
+  const recipientLine = isFr
+    ? "Si un destinataire protocolaire est fourni, adresse-le correctement dans le corps (« Monsieur le Directeur, »)."
+    : "If a protocol recipient is provided, address them correctly in the body.";
+  const languageLine = isFr
+    ? "Écris TOUJOURS en français impeccable, registre administratif local."
+    : `${languageInstruction(docLang)} Keep the formal administrative register expected for employment applications in that language.`;
 
   const system = [
     "Tu es un expert francophone des documents administratifs d'emploi (Afrique de l'Ouest, notamment le Cameroun).",
     "Tu rédiges des demandes d'emploi d'UNE page : protocolaires, respectueuses, concrètes — jamais bavardes.",
     "RÈGLE DE SORTIE : réponds UNIQUEMENT avec un objet JSON valide, sans texte autour, au format exact :",
     '{"objet": "chaîne courte", "body": "chaîne", "highlights": ["atout1", "atout2", "atout3"]}',
-    "Contraintes de l'objet : « Demande d'emploi — Poste de … » (ou « Demande de stage — … » si le contexte l'indique).",
-    "Contraintes du body : 3 paragraphes séparés par des sauts de ligne doubles (\\n\\n), 120 à 220 mots au total,",
-    "sans titres, sans listes, sans markdown. Le premier paragraphe ouvre par la formule protocolaire consacrée",
-    "(« J'ai l'honneur de… »). Le dernier exprime la disponibilité pour un entretien.",
+    objetLine,
+    ...bodyLines,
     "Contraintes des highlights : 3 à 4 atouts TRÈS courts (3 à 8 mots chacun), tirés des points fournis",
     "(ou synthétisés depuis le contexte) — jamais d'invention de diplôme ou d'expérience non fournie.",
-    "Si un destinataire protocolaire est fourni, adresse-le correctement dans le corps (« Monsieur le Directeur, »).",
-    "Écris TOUJOURS en français impeccable, registre administratif local.",
+    recipientLine,
+    languageLine,
   ].join(" ");
 
   const user = [
@@ -577,6 +693,7 @@ export async function draftDemandeLetter(input: DraftDemandeInput): Promise<Draf
 
   const raw = await complete(system, user);
   const parsed = extractJsonObject(raw);
+  const fallback = demandeFallback(input.lang, input.position);
 
   if (parsed) {
     const rawHighlights = Array.isArray(parsed.highlights) ? parsed.highlights : [];
@@ -585,7 +702,7 @@ export async function draftDemandeLetter(input: DraftDemandeInput): Promise<Draf
       .filter((item) => item !== "")
       .slice(0, 4);
     return {
-      objet: asStr(parsed.objet, `Demande d'emploi — Poste de ${input.position}`),
+      objet: asStr(parsed.objet, fallback.objet),
       body: asStr(parsed.body).slice(0, 5000),
       highlights: highlights.length > 0 ? highlights : [],
     };
@@ -593,7 +710,7 @@ export async function draftDemandeLetter(input: DraftDemandeInput): Promise<Draf
 
   // Repli défensif : réponse non JSON exploitable.
   return {
-    objet: `Demande d'emploi — Poste de ${input.position}`,
+    objet: fallback.objet,
     body: cap(raw, 5000),
     highlights: [],
   };

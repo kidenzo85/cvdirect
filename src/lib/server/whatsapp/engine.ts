@@ -48,6 +48,18 @@ import {
 import { consumeSubscriptionQuota, getActiveSubscription, subscriptionRemaining } from "./subscriptions";
 import { attachReferral, generateReferralCode, getAffiliateBalance, settleCommission } from "./referrals";
 import { issueMagicLink } from "./magic-links";
+import {
+  DEFAULT_LANG,
+  docLangOf,
+  ensureBotLangReadyBounded,
+  localeOf,
+  langSelf,
+  normalizeBotLang,
+  resolveSessionLang,
+  t,
+  type BotLang,
+  type BotMessageKey,
+} from "./i18n";
 
 // ------------------------------------------------------------
 // Constantes & bornes
@@ -291,20 +303,52 @@ const KNOWN_LANGUAGES = [
   "neerlandais",
   "bambara",
   "fulfulde",
+  // Task 24 : noms anglais des mêmes langues (saisie anglophone).
+  "french",
+  "english",
+  "spanish",
+  "german",
+  "arabic",
+  "italian",
+  "portuguese",
+  "chinese",
+  "russian",
+  "dutch",
+  // Task 24-E : noms NATIFS (désaccentués) pour les saisies es/pt/it/de.
+  "espanol",
+  "ingles",
+  "frances",
+  "aleman",
+  "portugues",
+  "inglese",
+  "francese",
+  "tedesco",
+  "deutsch",
+  "englisch",
+  "franzosisch",
 ];
 
-function detectLanguageLevel(item: string): string {
+/** Libellés de niveau de langue par langue de session (fr = historique).
+ *  Les langues étendues (es/pt/it/de/ar) utilisent les libellés anglais
+ *  (document latin) — cohérent avec pdf/labels.ts. */
+const LANGUAGE_LEVEL_LABELS: Record<"fr" | "en", [string, string, string, string, string]> = {
+  fr: ["Langue maternelle", "Bilingue", "Courant (C1)", "Intermédiaire (B1-B2)", "Notions (A1-A2)"],
+  en: ["Native speaker", "Bilingual", "Fluent (C1)", "Intermediate (B1-B2)", "Basic (A1-A2)"],
+};
+
+function detectLanguageLevel(item: string, lang: BotLang): string {
+  const labels = LANGUAGE_LEVEL_LABELS[lang === "fr" ? "fr" : "en"];
   const flat = deaccentLower(item);
-  if (flat.includes("maternel")) return "Langue maternelle";
-  if (flat.includes("bilingue")) return "Bilingue";
-  if (flat.includes("courant") || flat.includes("fluent") || flat.includes("c1")) return "Courant (C1)";
-  if (flat.includes("intermediaire") || flat.includes("moyen") || flat.includes("b1") || flat.includes("b2")) return "Intermédiaire (B1-B2)";
-  if (flat.includes("notion") || flat.includes("debutant") || flat.includes("a1") || flat.includes("a2")) return "Notions (A1-A2)";
+  if (flat.includes("maternel") || flat.includes("native") || flat.includes("nativo") || flat.includes("mother tongue") || flat.includes("muttersprache") || flat.includes("lengua materna")) return labels[0];
+  if (flat.includes("bilingue") || flat.includes("bilingual")) return labels[1];
+  if (flat.includes("courant") || flat.includes("fluent") || flat.includes("fluido") || flat.includes("fluente") || flat.includes("fliessend") || flat.includes("c1")) return labels[2];
+  if (flat.includes("intermediaire") || flat.includes("moyen") || flat.includes("intermediate") || flat.includes("intermedio") || flat.includes("b1") || flat.includes("b2")) return labels[3];
+  if (flat.includes("notion") || flat.includes("debutant") || flat.includes("beginner") || flat.includes("basic") || flat.includes("basico") || flat.includes("base") || flat.includes("principiante") || flat.includes("grundkenntnisse") || flat.includes("a1") || flat.includes("a2")) return labels[4];
   return "";
 }
 
 /** Parse la liste de compétences (virgules) + détecte les langues. */
-function parseSkillsList(text: string): { skills: SkillItem[]; languages: LanguageItem[] } {
+function parseSkillsList(text: string, lang: BotLang): { skills: SkillItem[]; languages: LanguageItem[] } {
   const items = text
     .split(/[,;\n]+/)
     .map((item) => item.trim())
@@ -317,7 +361,7 @@ function parseSkillsList(text: string): { skills: SkillItem[]; languages: Langua
     const flat = deaccentLower(item);
     const language = KNOWN_LANGUAGES.find((name) => flat === name || flat.startsWith(`${name} `) || flat.includes(` ${name}`));
     if (language) {
-      languages.push({ id: randomUUID(), name: cap(item, 60), level: detectLanguageLevel(item) });
+      languages.push({ id: randomUUID(), name: cap(item, 60), level: detectLanguageLevel(item, lang) });
     } else {
       skills.push({ id: randomUUID(), name: cap(item, 60), level: 3 });
     }
@@ -577,33 +621,41 @@ function buttonsMessage(text: string, buttons: ReadonlyArray<{ id: string; label
   return { kind: "buttons", text: text.slice(0, 3500), buttons: buttons.slice(0, 3).map((b) => ({ ...b })) };
 }
 
-function welcomeMessages(settings: WhatsAppSettings): WOutMessage[] {
+function welcomeMessages(settings: WhatsAppSettings, lang: BotLang): WOutMessage[] {
   return [
     {
       kind: "list",
-      text: [
-        "Bienvenue chez CVDirect 👋",
-        "",
-        "Je crée pour vous, directement ici sur WhatsApp :",
-        `📄 un CV professionnel — ${settings.cvPriceXaf} ${settings.currency}`,
-        `✉️ une lettre de motivation — ${settings.letterPriceXaf} ${settings.currency}`,
-        `📝 une demande d'emploi — ${settings.demandePriceXaf} ${settings.currency}`,
-        "",
-        "🎁 Packs et forfaits : économisez sur vos documents (option « Nos offres »).",
-        "",
-        "L'aperçu est gratuit, vous ne payez que le PDF final (Orange Money, MTN, carte bancaire).",
-        "",
-        "Que souhaitez-vous faire ?",
-      ].join("\n"),
-      listTitle: "Nos services",
+      text: t(lang, "welcome.text", {
+        cvPrice: settings.cvPriceXaf,
+        letterPrice: settings.letterPriceXaf,
+        demandePrice: settings.demandePriceXaf,
+        currency: settings.currency,
+      }),
+      listTitle: t(lang, "welcome.listTitle"),
       listOptions: [
-        { id: BUTTONS.menuCv, label: "📄 Créer un CV", description: `24 modèles — ${settings.cvPriceXaf} ${settings.currency}` },
-        { id: BUTTONS.menuLetter, label: "✉️ Lettre de motivation", description: `12 modèles — ${settings.letterPriceXaf} ${settings.currency}` },
-        { id: BUTTONS.menuDemande, label: "📝 Demande d'emploi", description: `10 modèles — ${settings.demandePriceXaf} ${settings.currency}` },
-        { id: BUTTONS.menuAffiliation, label: "👥 Affiliation", description: "Gagnez des commissions" },
-        { id: BUTTONS.menuOffers, label: "🎁 Nos offres", description: "Pack et forfait : économisez" },
+        {
+          id: BUTTONS.menuCv,
+          label: t(lang, "welcome.opt.cv"),
+          description: t(lang, "welcome.opt.cv.desc", { price: settings.cvPriceXaf, currency: settings.currency }),
+        },
+        {
+          id: BUTTONS.menuLetter,
+          label: t(lang, "welcome.opt.letter"),
+          description: t(lang, "welcome.opt.letter.desc", { price: settings.letterPriceXaf, currency: settings.currency }),
+        },
+        {
+          id: BUTTONS.menuDemande,
+          label: t(lang, "welcome.opt.demande"),
+          description: t(lang, "welcome.opt.demande.desc", { price: settings.demandePriceXaf, currency: settings.currency }),
+        },
+        {
+          id: BUTTONS.menuAffiliation,
+          label: t(lang, "welcome.opt.affiliation"),
+          description: t(lang, "welcome.opt.affiliation.desc"),
+        },
+        { id: BUTTONS.menuOffers, label: t(lang, "welcome.opt.offers"), description: t(lang, "welcome.opt.offers.desc") },
       ],
-      buttons: [{ id: BUTTONS.backMenu, label: "👤 Menu" }],
+      buttons: [{ id: BUTTONS.backMenu, label: t(lang, "common.btn.menu") }],
     },
   ];
 }
@@ -612,10 +664,10 @@ function welcomeMessages(settings: WhatsAppSettings): WOutMessage[] {
 // Galeries de templates (46 modèles — grilles d'aperçus + listes ≤ 6)
 // ------------------------------------------------------------
 
-const CATEGORY_LABELS: Record<WTemplateCategory, { singular: string; plural: string }> = {
-  cv: { singular: "CV", plural: "CV" },
-  lettre: { singular: "lettre", plural: "lettres" },
-  demande: { singular: "demande", plural: "demandes" },
+const CATEGORY_KEYS: Record<WTemplateCategory, { singular: BotMessageKey; plural: BotMessageKey }> = {
+  cv: { singular: "gallery.cat.cv.singular", plural: "gallery.cat.cv.plural" },
+  lettre: { singular: "gallery.cat.lettre.singular", plural: "gallery.cat.lettre.plural" },
+  demande: { singular: "gallery.cat.demande.singular", plural: "gallery.cat.demande.plural" },
 };
 
 /** Galerie complète d'une catégorie : pour chaque chunk de 6, une GRILLE
@@ -623,9 +675,10 @@ const CATEGORY_LABELS: Record<WTemplateCategory, { singular: string; plural: str
  *  cellules) INSÉRÉE AVANT la liste — les numéros de la grille correspondent
  *  aux options de la liste qui suit. Si la grille échoue (null), la liste
  *  seule est envoyée : le parcours ne peut jamais échouer. */
-async function templateGalleryMessages(category: WTemplateCategory): Promise<WOutMessage[]> {
+async function templateGalleryMessages(category: WTemplateCategory, lang: BotLang): Promise<WOutMessage[]> {
   const templates = waTemplatesByCategory(category);
-  const label = CATEGORY_LABELS[category];
+  const singular = t(lang, CATEGORY_KEYS[category].singular);
+  const plural = t(lang, CATEGORY_KEYS[category].plural);
   const messages: WOutMessage[] = [];
   const chunkSize = 6;
   const chunks: (typeof templates)[] = [];
@@ -638,24 +691,24 @@ async function templateGalleryMessages(category: WTemplateCategory): Promise<WOu
     const isLast = chunkIndex === chunks.length - 1;
     const header =
       chunkIndex === 0
-        ? `✨ Nos ${templates.length} modèles de ${label.plural} — triés par popularité. 🖼️ Les aperçus ci-dessus correspondent aux numéros de la liste. Chaque modèle est unique, professionnel et lisible par les logiciels de recrutement (ATS).`
-        : `Suite des modèles (${chunkIndex + 1}/${chunks.length}) :`;
+        ? t(lang, "gallery.headerFirst", { count: templates.length, plural })
+        : t(lang, "gallery.headerNext", { index: chunkIndex + 1, total: chunks.length });
 
     // Grille d'aperçus AVANT la liste (jamais bloquante : null → liste seule).
-    const grid = await getTemplateGridPreview(category, chunk.map((template) => template.id));
+    const grid = await getTemplateGridPreview(category, chunk.map((template) => template.id), lang);
     if (grid !== null) {
       messages.push({
         kind: "image",
         imageBase64: grid.toString("base64"),
         imageMime: "image/png",
-        imageCaption: `Aperçus des modèles (numéros 1-${Math.min(chunk.length, 6)} de la liste)`,
+        imageCaption: t(lang, "gallery.gridCaption", { max: Math.min(chunk.length, 6) }),
       });
     }
 
     messages.push({
       kind: "list",
       text: header,
-      listTitle: `Modèles de ${label.singular} (${chunkIndex + 1}/${chunks.length})`,
+      listTitle: t(lang, "gallery.listTitle", { singular, index: chunkIndex + 1, total: chunks.length }),
       listOptions: chunk.map((template) => ({
         id: `tpl_${template.id}`,
         label: template.name,
@@ -663,7 +716,7 @@ async function templateGalleryMessages(category: WTemplateCategory): Promise<WOu
         accentHex: template.accentHex,
       })),
       ...(isLast
-        ? { buttons: [{ id: BUTTONS.backMenu, label: "👤 Menu" }] }
+        ? { buttons: [{ id: BUTTONS.backMenu, label: t(lang, "common.btn.menu") }] }
         : {}),
     });
   }
@@ -714,10 +767,111 @@ const TEMPLATE_CONFIRM_WORDS = new Set([
   "garder",
   "commencer",
   "on commence",
+  // Task 24 : synonymes anglais (les ids de boutons restent inchangés).
+  "continue",
+  "yes",
+  "yep",
+  "yeah",
+  "that's good",
+  "thats good",
+  "sounds good",
+  "all good",
+  "looks good",
+  "keep",
+  "start",
+  "let's go",
+  "lets go",
+  "confirm",
+  "sure",
+  "perfect",
+  "go",
+  // Task 24-E : confirmations langues étendues.
+  "si",
+  "sim",
+  "ja",
+  "vale",
+  "claro",
+  "continuar",
+  "نعم",
 ]);
 
 /** Mots libres acceptés pour CHANGER de template (re-galerie complète). */
-const TEMPLATE_CHANGE_WORDS = ["changer", "autre", "voir", "modeles", "galerie"];
+const TEMPLATE_CHANGE_WORDS = [
+  "changer",
+  "autre",
+  "voir",
+  "modeles",
+  "galerie",
+  // Task 24 : synonymes anglais (includes — jamais « see »/« view », trop ambigus).
+  "change",
+  "another",
+  "other",
+  "switch",
+  "gallery",
+  "templates",
+  "models",
+  "browse",
+  // Task 24-E : synonymes langues étendues (includes sûrs, désaccentués).
+  "cambiar",
+  "otro",
+  "galeria",
+  "plantillas",
+  "modelos",
+  "modelli",
+  "vorlagen",
+  "wechseln",
+];
+
+// ------------------------------------------------------------
+// Mots-clés de saisie multilingues (Task 24-E) — un utilisateur
+// espagnol / portugais / italien / allemand / arabe tape ses
+// commandes dans SA langue (« pasar », « sin foto », « ayuda »…).
+// Formes DÉSACCENTUÉES (comparées via `flat` = deaccentLower).
+// STRICTEMENT additif : aucun mot-clé historique fr/en retiré.
+// ------------------------------------------------------------
+
+/** Passer une étape (égalité exacte). */
+const SKIP_KEYWORDS = new Set([
+  "passer",
+  "passer l'etape",
+  "aucune",
+  "aucun",
+  "skip",
+  "none",
+  "pasar",
+  "salta",
+  "saltar",
+  "pular",
+  "saltare",
+  "uberspringen",
+  "تخطي",
+]);
+
+/** Continuer sans photo (includes). */
+const NO_PHOTO_KEYWORDS = [
+  "sans photo",
+  "no photo",
+  "sin foto",
+  "sem foto",
+  "senza foto",
+  "ohne foto",
+  "بدون صورة",
+];
+
+/** Retour au menu (égalité exacte). */
+const MENU_KEYWORDS = new Set([
+  "menu",
+  "aide",
+  "help",
+  "start",
+  "home",
+  "ayuda",
+  "ajuda",
+  "aiuto",
+  "hilfe",
+  "القائمة",
+  "مساعدة",
+]);
 
 function isTemplateConfirmText(flat: string): boolean {
   return TEMPLATE_CONFIRM_WORDS.has(flat);
@@ -729,28 +883,28 @@ function isTemplateChangeText(flat: string): boolean {
 
 /** Aperçu individuel du template + boutons Continuer/Changer.
  *  Repli texte seul si le PNG individuel échoue (jamais bloquant). */
-async function templateConfirmMessages(category: WTemplateCategory, templateId: string): Promise<WOutMessage[]> {
+async function templateConfirmMessages(category: WTemplateCategory, templateId: string, lang: BotLang): Promise<WOutMessage[]> {
   const info = waTemplateInCategory(templateId, category) ?? waTemplateById(templateId);
   const name = info?.name ?? templateId;
   const tagline = info?.tagline ?? "";
   const messages: WOutMessage[] = [];
-  const preview = await getTemplatePreview(category, templateId);
+  const preview = await getTemplatePreview(category, templateId, lang);
   if (preview !== null) {
     messages.push({
       kind: "image",
       imageBase64: preview.toString("base64"),
       imageMime: "image/png",
-      imageCaption: `Le modèle « ${name} »`,
+      imageCaption: t(lang, "tplConfirm.imageCaption", { name }),
     });
   }
   const body =
     preview !== null
-      ? `Voici le modèle *${name}* en grand format ✨ ${tagline}. On commence ?`
-      : `Voici le modèle *${name}* ✨ ${tagline}. On commence ?`;
+      ? t(lang, "tplConfirm.bodyPreview", { name, tagline })
+      : t(lang, "tplConfirm.bodyPlain", { name, tagline });
   messages.push(
     buttonsMessage(body, [
-      { id: BUTTONS.templateConfirm, label: "✅ Continuer" },
-      { id: BUTTONS.templateChange, label: "🔁 Changer" },
+      { id: BUTTONS.templateConfirm, label: t(lang, "tplConfirm.btn.continue") },
+      { id: BUTTONS.templateChange, label: t(lang, "tplConfirm.btn.change") },
     ]),
   );
   return messages;
@@ -761,55 +915,53 @@ async function templateConfirmMessages(category: WTemplateCategory, templateId: 
 // ------------------------------------------------------------
 
 /** Message des offres (prix DYNAMIQUES lus en base via les settings). */
-function offersMessages(settings: WhatsAppSettings): WOutMessage[] {
+function offersMessages(settings: WhatsAppSettings, lang: BotLang): WOutMessage[] {
   const unitBundle = settings.cvPriceXaf + settings.letterPriceXaf;
   return [
     buttonsMessage(
+      t(lang, "offers.text", {
+        cvPrice: settings.cvPriceXaf,
+        letterPrice: settings.letterPriceXaf,
+        demandePrice: settings.demandePriceXaf,
+        currency: settings.currency,
+        packPrice: settings.packPriceXaf,
+        unitBundle,
+        subPrice: settings.subMonthlyPriceXaf,
+        subQuota: settings.subMonthlyQuota,
+      }),
       [
-        "🎁 *Nos offres*",
-        "",
-        `📄 *À l'unité* — CV ${settings.cvPriceXaf} · Lettre ${settings.letterPriceXaf} · Demande ${settings.demandePriceXaf} ${settings.currency}`,
-        `🎁 *Pack 2 documents* — ${settings.packPriceXaf} ${settings.currency} au lieu de ${unitBundle} : le 2ᵉ document est offert (toutes catégories)`,
-        `📅 *Forfait mensuel* — ${settings.subMonthlyPriceXaf} ${settings.currency} : ${settings.subMonthlyQuota} documents sur 30 jours, sans reconduction`,
-        "",
-        "🔒 Paiement sécurisé My-CoolPay (Orange Money, MTN, carte bancaire).",
-      ].join("\n"),
-      [
-        { id: BUTTONS.buyPack, label: `🎁 Pack — ${settings.packPriceXaf}` },
-        { id: BUTTONS.buySub, label: `📅 Forfait — ${settings.subMonthlyPriceXaf}` },
-        { id: BUTTONS.backMenu, label: "👤 Menu" },
+        { id: BUTTONS.buyPack, label: t(lang, "offers.btn.pack", { price: settings.packPriceXaf }) },
+        { id: BUTTONS.buySub, label: t(lang, "offers.btn.sub", { price: settings.subMonthlyPriceXaf }) },
+        { id: BUTTONS.backMenu, label: t(lang, "common.btn.menu") },
       ],
     ),
   ];
 }
 
 /** Statut du forfait actif (commande « abonnement » / « forfait »). */
-function subscriptionStatusMessages(sub: WSubscription): WOutMessage[] {
+function subscriptionStatusMessages(sub: WSubscription, lang: BotLang): WOutMessage[] {
   return [
     buttonsMessage(
-      [
-        "📅 *Votre forfait*",
-        "",
-        `Documents restants : ${subscriptionRemaining(sub)}/${sub.quota}`,
-        `Valable jusqu'au ${sub.periodEnd.toLocaleDateString("fr-FR")}`,
-        "",
-        "Terminez vos documents en cours avec « menu » !",
-      ].join("\n"),
-      [{ id: BUTTONS.backMenu, label: "👤 Menu" }],
+      t(lang, "subStatus.text", {
+        remaining: subscriptionRemaining(sub),
+        quota: sub.quota,
+        date: sub.periodEnd.toLocaleDateString(localeOf(lang)),
+      }),
+      [{ id: BUTTONS.backMenu, label: t(lang, "common.btn.menu") }],
     ),
   ];
 }
 
-function cvModeButtons(): WOutMessage {
-  return buttonsMessage("Très bien ! Comment souhaitez-vous procéder ?", [
-    { id: BUTTONS.modeFill, label: "✍️ Remplir ici" },
-    { id: BUTTONS.modePhoto, label: "📷 J'ai déjà mon CV" },
-    { id: BUTTONS.modeVoice, label: "🎙️ Décrire à la voix" },
+function cvModeButtons(lang: BotLang): WOutMessage {
+  return buttonsMessage(t(lang, "cvMode.text"), [
+    { id: BUTTONS.modeFill, label: t(lang, "cvMode.btn.fill") },
+    { id: BUTTONS.modePhoto, label: t(lang, "cvMode.btn.photo") },
+    { id: BUTTONS.modeVoice, label: t(lang, "cvMode.btn.voice") },
   ]);
 }
 
-function cvPhotoPrompt(): WOutMessage {
-  return textMessage("Envoyez-moi une photo de votre CV 📷 (ou le fichier PDF directement). Je lis tout et pré-remplis votre nouveau CV.");
+function cvPhotoPrompt(lang: BotLang): WOutMessage {
+  return textMessage(t(lang, "cvPhoto.prompt"));
 }
 
 // ------------------------------------------------------------
@@ -821,20 +973,8 @@ function cvPhotoPrompt(): WOutMessage {
  *  texte ordinaire — « remplir », « photo », un nom court…). */
 const VOICE_DICTATION_MIN_CHARS = 80;
 
-const VOICE_DICTATION_PROMPT = [
-  "Racontez-moi votre parcours dans UN message vocal 🎙️",
-  "",
-  "Idéal 1 à 3 minutes. Décrivez librement :",
-  "• vos formations (diplôme, école, années)",
-  "• vos expériences (poste, entreprise, période, réalisations)",
-  "• vos compétences et langues",
-  "• vos coordonnées (nom, email, téléphone, ville)",
-  "",
-  "Je l'écoute, je structure et je rédige le CV — vous n'avez rien à taper !",
-].join("\n");
-
-function voiceDictationPrompt(): WOutMessage {
-  return textMessage(VOICE_DICTATION_PROMPT);
+function voiceDictationPrompt(lang: BotLang): WOutMessage {
+  return textMessage(t(lang, "voice.dictationPrompt"));
 }
 
 /** Vrai si l'extraction d'une dictée a produit au moins une donnée. */
@@ -855,17 +995,12 @@ function hasAnyCvData(cv: ExtractedCv): boolean {
 
 /** Écho de transcription (toujours visible : l'utilisateur contrôle
  *  ce que le bot a compris — fiabilité ASR vérifiable en un coup d'œil). */
-function voiceEchoMessage(transcript: string): WOutMessage {
+function voiceEchoMessage(transcript: string, lang: BotLang): WOutMessage {
   const flattened = transcript.replace(/\s*\n+\s*/g, " ").trim();
   const clipped =
     flattened.length > 280 ? `${flattened.slice(0, 280).trimEnd()}…` : flattened;
-  return textMessage(`🎙️ *J'ai entendu :* « ${clipped} »`);
+  return textMessage(t(lang, "voice.echo", { transcript: clipped }));
 }
-
-const VOICE_TRANSCRIPTION_FAILURE_MESSAGE = [
-  "Je n'ai pas réussi à écouter ce vocal 😅 (service de transcription momentanément indisponible)",
-  "Réessayez dans un instant, ou écrivez votre réponse au clavier — tapez « menu » si besoin.",
-].join(" ");
 
 // ------------------------------------------------------------
 // Étape photo de profil (envoyée DIRECTEMENT dans la discussion)
@@ -874,33 +1009,28 @@ const VOICE_TRANSCRIPTION_FAILURE_MESSAGE = [
 const PHOTO_MIME_WHITELIST = new Set(["image/png", "image/jpeg", "image/jpg"]);
 const PHOTO_MAX_BASE64 = 4_500_000;
 
-function cvPhotoAskButtons(): WOutMessage {
+function cvPhotoAskButtons(lang: BotLang): WOutMessage {
   return buttonsMessage(
+    t(lang, "cvPhoto.ask"),
     [
-      "Souhaitez-vous ajouter votre photo au CV ? 📸",
-      "",
-      "Envoyez-la simplement ici dans la discussion (touche 📷 / 📎) — je l'intègre élégamment au modèle choisi.",
-      "Un visage souriant augmente nettement les réponses des recruteurs.",
-    ].join("\n"),
-    [
-      { id: BUTTONS.cvPhotoAdd, label: "📷 Envoyer ma photo" },
-      { id: BUTTONS.cvPhotoSkip, label: "⏭️ Sans photo" },
+      { id: BUTTONS.cvPhotoAdd, label: t(lang, "cvPhoto.btn.add") },
+      { id: BUTTONS.cvPhotoSkip, label: t(lang, "cvPhoto.btn.skip") },
     ],
   );
 }
 
 /** Stocke la photo dans un document DRAFT (jamais dans le contexte — plafond 200 Ko). */
-async function storeCvPhoto(user: WUser, context: EngineContext, message: WInMessage): Promise<WOutMessage[]> {
+async function storeCvPhoto(user: WUser, context: EngineContext, message: WInMessage, lang: BotLang): Promise<WOutMessage[]> {
   const photoBase64 = message.imageBase64 ?? "";
   const mime = (message.imageMime ?? "").toLowerCase();
   if (photoBase64 === "" || message.kind !== "image") {
-    return [textMessage("Envoyez la photo en IMAGE (touche 📷 / 📎) — ou tapez « sans photo » pour continuer sans elle.")];
+    return [textMessage(t(lang, "cvPhoto.err.notImage"))];
   }
   if (!PHOTO_MIME_WHITELIST.has(mime)) {
-    return [textMessage("Ce format de photo n'est pas pris en charge 😅 Envoyez-la en JPEG ou PNG (les photos WhatsApp sont parfaites).")];
+    return [textMessage(t(lang, "cvPhoto.err.format"))];
   }
   if (photoBase64.length > PHOTO_MAX_BASE64) {
-    return [textMessage("Cette photo est trop lourde 😅 Envoyez-en une version plus légère (moins de 3 Mo), prise de préférence en qualité standard WhatsApp.")];
+    return [textMessage(t(lang, "cvPhoto.err.tooBig"))];
   }
 
   const existingId = context.draftDocId;
@@ -910,14 +1040,10 @@ async function storeCvPhoto(user: WUser, context: EngineContext, message: WInMes
       await db.wDocument.update({ where: { id: existing.id }, data: { photoBase64 } });
       return [
         buttonsMessage(
+          t(lang, "cvPhoto.replaced"),
           [
-            "Photo remplacée ✅",
-            "",
-            "Je génère maintenant l'aperçu de votre CV avec la nouvelle photo ?",
-          ].join("\n"),
-          [
-            { id: BUTTONS.previewGetPdf, label: "✅ Voir l'aperçu" },
-            { id: BUTTONS.cvPhotoReplace, label: "📷 Autre photo" },
+            { id: BUTTONS.previewGetPdf, label: t(lang, "cvPhoto.btn.preview") },
+            { id: BUTTONS.cvPhotoReplace, label: t(lang, "cvPhoto.btn.another") },
           ],
         ),
       ];
@@ -941,147 +1067,61 @@ async function storeCvPhoto(user: WUser, context: EngineContext, message: WInMes
   context.draftDocId = draft.id;
   return [
     buttonsMessage(
+      t(lang, "cvPhoto.received"),
       [
-        "Photo reçue 📸 Merci !",
-        "",
-        "Je génère maintenant l'aperçu de votre CV avec votre photo ?",
-      ].join("\n"),
-      [
-        { id: BUTTONS.previewGetPdf, label: "✅ Voir l'aperçu" },
-        { id: BUTTONS.cvPhotoReplace, label: "📷 Autre photo" },
+        { id: BUTTONS.previewGetPdf, label: t(lang, "cvPhoto.btn.preview") },
+        { id: BUTTONS.cvPhotoReplace, label: t(lang, "cvPhoto.btn.another") },
       ],
     ),
   ];
 }
 
-const IDENTITY_PROMPT = [
-  "Parfait ✍️ Envoyez vos informations en UN message, une par ligne :",
-  "",
-  "1️⃣ Nom complet",
-  "2️⃣ Profession",
-  "3️⃣ Email",
-  "4️⃣ Téléphone",
-  "5️⃣ Ville",
-  "",
-  "Exemple :",
-  "Awa Ndiaye",
-  "Comptable",
-  "awa@email.com",
-  "6 91 23 45 67",
-  "Douala",
-].join("\n");
+/** Libellés d'étapes localisés : chaque prompt est une clé du dictionnaire
+ *  i18n (t(lang, key)) — les constantes françaises historiques ont été
+ *  supprimées, leurs valeurs vivent dans i18n-dict.ts (copies exactes). */
 
-const SUMMARY_PROMPT = "Décrivez votre profil en 2-3 phrases (poste, années d'expérience, points forts) — ou tapez « passer ».";
-
-const EXPERIENCE_PROMPT = [
-  "Une expérience à la fois. Envoyez en un message :",
-  "",
-  "1️⃣ Poste",
-  "2️⃣ Entreprise",
-  "3️⃣ Ville",
-  "4️⃣ Début (MM/AAAA)",
-  "5️⃣ Fin (ou « aujourd'hui »)",
-  "6️⃣ Réalisations, une par ligne",
-  "",
-  "Exemple :",
-  "Comptable",
-  "Société Générale",
-  "Douala",
-  "03/2019",
-  "aujourd'hui",
-  "Tenue de la comptabilité générale",
-  "Réduction des délais de clôture",
-  "",
-  "Tapez « passer » si aucune expérience.",
-].join("\n");
-
-const EDUCATION_PROMPT = [
-  "Vos formations maintenant 🎓 Envoyez en un message :",
-  "",
-  "1️⃣ Diplôme",
-  "2️⃣ École",
-  "3️⃣ Ville",
-  "4️⃣ Années (ex : 2014 - 2016)",
-  "",
-  "Tapez « passer » si aucune formation.",
-].join("\n");
-
-const SKILLS_PROMPT = [
-  "Listez vos compétences séparées par des virgules (langues comprises) :",
-  "",
-  "Exemple : Comptabilité, Sage, Excel, français, anglais",
-].join("\n");
-
-const LT_JOB_PROMPT = [
-  "Très bien ✉️ Pour votre lettre de motivation, envoyez :",
-  "",
-  "1️⃣ Le poste visé",
-  "2️⃣ L'entreprise",
-  "",
-  "Exemple :",
-  "Chef de projet digital",
-  "TechSolutions",
-].join("\n");
-
-const DE_JOB_PROMPT = [
-  "Très bien 📝 Pour votre demande d'emploi, envoyez en UN message :",
-  "",
-  "1️⃣ Le poste recherché",
-  "2️⃣ L'entreprise ou l'administration",
-  "3️⃣ (optionnel) le destinataire protocolaire — ex : « Monsieur le Directeur Général »",
-  "",
-  "Exemple :",
-  "Technicien de maintenance",
-  "Société des Eaux",
-  "Monsieur le Directeur Général",
-].join("\n");
-
-const DE_POINTS_PROMPT = [
-  "Vos points forts maintenant 💪 Envoyez 3 à 4 atouts, un par ligne :",
-  "",
-  "Exemple :",
-  "BTS maintenance industrielle",
-  "4 ans d'expérience sur les réseaux de pompage",
-  "Disponible immédiatement",
-  "",
-  "Tapez « passer » pour me laisser rédiger à partir du poste.",
-].join("\n");
-
-function deToneList(): WOutMessage {
+function deToneList(lang: BotLang): WOutMessage {
   return {
     kind: "list",
-    text: "Quel ton pour votre demande ?",
-    listTitle: "Ton de la demande",
+    text: t(lang, "deTone.text"),
+    listTitle: t(lang, "deTone.listTitle"),
     listOptions: [
-      { id: "de_tone_respectueux", label: "Respectueux", description: "Protocole administratif complet — valeur sûre" },
-      { id: "de_tone_enthousiaste", label: "Motivé", description: "Respectueux et énergique — premiers emplois" },
-      { id: "de_tone_direct", label: "Direct", description: "Factuel et précis — profils techniques" },
+      { id: "de_tone_respectueux", label: t(lang, "deTone.opt.respectueux"), description: t(lang, "deTone.opt.respectueux.desc") },
+      { id: "de_tone_enthousiaste", label: t(lang, "deTone.opt.enthousiaste"), description: t(lang, "deTone.opt.enthousiaste.desc") },
+      { id: "de_tone_direct", label: t(lang, "deTone.opt.direct"), description: t(lang, "deTone.opt.direct.desc") },
     ],
-    buttons: [{ id: BUTTONS.backMenu, label: "👤 Menu" }],
+    buttons: [{ id: BUTTONS.backMenu, label: t(lang, "common.btn.menu") }],
   };
 }
 
-const LT_OFFER_PROMPT = "Collez le texte de l'offre d'emploi, ou envoyez-la en photo 📷 (ou tapez « passer »).";
-
-function ltToneList(): WOutMessage {
+function ltToneList(lang: BotLang): WOutMessage {
   return {
     kind: "list",
-    text: "Quel ton pour votre lettre ?",
-    listTitle: "Ton de la lettre",
+    text: t(lang, "ltTone.text"),
+    listTitle: t(lang, "ltTone.listTitle"),
     listOptions: [
-      { id: BUTTONS.ltToneProfessionnel, label: "Professionnel", description: "Formel et courtois — valeur sûre" },
-      { id: BUTTONS.ltToneEnthousiaste, label: "Enthousiaste", description: "Dynamique — startups, commerciaux" },
-      { id: BUTTONS.ltToneDirect, label: "Direct", description: "Concis et factuel — profils techniques" },
+      { id: BUTTONS.ltToneProfessionnel, label: t(lang, "ltTone.opt.professionnel"), description: t(lang, "ltTone.opt.professionnel.desc") },
+      { id: BUTTONS.ltToneEnthousiaste, label: t(lang, "ltTone.opt.enthousiaste"), description: t(lang, "ltTone.opt.enthousiaste.desc") },
+      { id: BUTTONS.ltToneDirect, label: t(lang, "ltTone.opt.direct"), description: t(lang, "ltTone.opt.direct.desc") },
     ],
-    buttons: [{ id: BUTTONS.backMenu, label: "👤 Menu" }],
+    buttons: [{ id: BUTTONS.backMenu, label: t(lang, "common.btn.menu") }],
   };
 }
 
-function formatDraftMessage(draft: LetterDraft, jobTitle: string, company: string): string {
+/** Segment « pour le poste de X chez Y : » localisé (lettre/demande). */
+function jobSegmentOf(lang: BotLang, jobTitle: string, company: string): string {
+  return (
+    (jobTitle !== "" ? t(lang, "common.pourPosteDe", { jobTitle }) : "") +
+    (company !== "" ? t(lang, "common.cheCompany", { company }) : "") +
+    t(lang, "common.colon")
+  );
+}
+
+function formatDraftMessage(draft: LetterDraft, jobTitle: string, company: string, lang: BotLang): string {
   return [
-    `Voici le brouillon de votre lettre pour le poste de ${jobTitle}${company !== "" ? ` chez ${company}` : ""} :`,
+    t(lang, "ltDraft.header", { jobSegment: jobSegmentOf(lang, jobTitle, company) }),
     "",
-    `— Objet : ${draft.subject}`,
+    t(lang, "ltDraft.subject", { subject: draft.subject }),
     "",
     draft.salutation,
     "",
@@ -1091,18 +1131,22 @@ function formatDraftMessage(draft: LetterDraft, jobTitle: string, company: strin
   ].join("\n");
 }
 
-function cvConfirmSummary(cv: PartialCv): string {
+function cvConfirmSummary(cv: PartialCv, lang: BotLang): string {
   const lines = [
-    "J'ai lu votre CV 📄 Voici ce que j'ai retenu :",
-    `👤 ${(cv.fullName ?? "") !== "" ? cv.fullName : "(nom non détecté)"}`,
+    t(lang, "cvConfirm.title"),
+    t(lang, "cvConfirm.name", {
+      name: (cv.fullName ?? "") !== "" ? (cv.fullName ?? "") : t(lang, "cvConfirm.nameFallback"),
+    }),
   ];
-  if ((cv.jobTitle ?? "") !== "") lines.push(`💼 ${cv.jobTitle}`);
-  lines.push(`🏢 ${cv.experiences?.length ?? 0} expérience(s)`);
-  lines.push(`🎓 ${cv.education?.length ?? 0} formation(s)`);
-  lines.push(`⚙️ ${cv.skills?.length ?? 0} compétence(s)`);
-  lines.push(`🗣️ ${cv.languages?.length ?? 0} langue(s)`);
+  if ((cv.jobTitle ?? "") !== "") {
+    lines.push(t(lang, "cvConfirm.jobTitle", { jobTitle: cv.jobTitle ?? "" }));
+  }
+  lines.push(t(lang, "cvConfirm.experiences", { count: cv.experiences?.length ?? 0 }));
+  lines.push(t(lang, "cvConfirm.education", { count: cv.education?.length ?? 0 }));
+  lines.push(t(lang, "cvConfirm.skills", { count: cv.skills?.length ?? 0 }));
+  lines.push(t(lang, "cvConfirm.languages", { count: cv.languages?.length ?? 0 }));
   lines.push("");
-  lines.push("On continue avec ces informations ?");
+  lines.push(t(lang, "cvConfirm.question"));
   return lines.join("\n");
 }
 
@@ -1110,9 +1154,9 @@ function cvConfirmSummary(cv: PartialCv): string {
 // Extraction CV (photo VLM / PDF texte) — chemin partagé
 // ------------------------------------------------------------
 
-async function tryExtractCv(message: WInMessage): Promise<ExtractedCv | null> {
+async function tryExtractCv(message: WInMessage, lang: BotLang): Promise<ExtractedCv | null> {
   if (message.kind === "image" && message.imageBase64) {
-    return extractCvFromImage(message.imageBase64, message.imageMime ?? "image/jpeg");
+    return extractCvFromImage(message.imageBase64, message.imageMime ?? "image/jpeg", lang);
   }
   if (message.kind === "document" && message.documentBase64) {
     const bytes = new Uint8Array(Buffer.from(message.documentBase64, "base64"));
@@ -1120,7 +1164,7 @@ async function tryExtractCv(message: WInMessage): Promise<ExtractedCv | null> {
     if (text.trim().length < 60) {
       throw new Error("PDF illisible (probablement scanné) — demander une photo");
     }
-    return extractCvFromText(text);
+    return extractCvFromText(text, lang);
   }
   return null;
 }
@@ -1142,8 +1186,7 @@ function mergeExtracted(context: EngineContext, extracted: ExtractedCv): void {
   };
 }
 
-const EXTRACTION_ERROR_MESSAGE =
-  "Je n'ai pas réussi à lire ce document 😕 Envoyez une photo plus nette (bien à plat, lumière suffisante), ou tapez « remplir » pour saisir vos informations au clavier.";
+// (Message d'échec d'extraction : t(lang, "extract.error") — voir dispatch.)
 
 // ------------------------------------------------------------
 // Génération + pipeline preview / paiement / livraison
@@ -1205,7 +1248,7 @@ function buildCvData(context: EngineContext): CvData {
   };
 }
 
-async function generateCvAndPreview(user: WUser, context: EngineContext, settings: WhatsAppSettings): Promise<WOutMessage[]> {
+async function generateCvAndPreview(user: WUser, context: EngineContext, settings: WhatsAppSettings, lang: BotLang): Promise<WOutMessage[]> {
   const cv = context.cv ?? {};
   const template = context.template ?? "sobre";
 
@@ -1226,7 +1269,7 @@ async function generateCvAndPreview(user: WUser, context: EngineContext, setting
     photoBase64,
   };
 
-  const pdfBytes = await generateCvDocumentPdf(cvData, template);
+  const pdfBytes = await generateCvDocumentPdf(cvData, template, lang);
   const png = await renderFirstPagePng(pdfBytes);
   const previewBase64 = png.toString("base64");
 
@@ -1252,14 +1295,20 @@ async function generateCvAndPreview(user: WUser, context: EngineContext, setting
     await db.wUser.update({ where: { id: user.id }, data: { name: cvData.fullName } }).catch(() => undefined);
   }
 
-  return [
-    { kind: "image", imageBase64: previewBase64, imageMime: "image/png", imageCaption: "Aperçu de votre CV — page 1" },
-    buttonsMessage("Voici l'aperçu de votre CV ✨ Le document final est un PDF professionnel, prêt à envoyer aux recruteurs.", [
-      { id: BUTTONS.previewGetPdf, label: "✅ Recevoir le PDF" },
-      { id: BUTTONS.previewEdit, label: "✏️ Modifier" },
-      { id: BUTTONS.previewCancel, label: "❌ Annuler" },
+  const messages: WOutMessage[] = [
+    { kind: "image", imageBase64: previewBase64, imageMime: "image/png", imageCaption: t(lang, "cvPreview.caption") },
+    buttonsMessage(t(lang, "cvPreview.text"), [
+      { id: BUTTONS.previewGetPdf, label: t(lang, "preview.btn.getPdf") },
+      { id: BUTTONS.previewEdit, label: t(lang, "preview.btn.edit") },
+      { id: BUTTONS.previewCancel, label: t(lang, "preview.btn.cancel") },
     ]),
   ];
+  // Session arabe : les polices PDF (WinAnsi) ne couvrent pas l'arabe —
+  // le document est généré en anglais, avec notice transparente en tête.
+  if (lang === "ar") {
+    messages.unshift(textMessage(t(lang, "cvDoc.langNotice")));
+  }
+  return messages;
 }
 
 async function findLatestCvIdentity(userId: string): Promise<PartialCv | null> {
@@ -1282,10 +1331,10 @@ async function findLatestCvIdentity(userId: string): Promise<PartialCv | null> {
   };
 }
 
-async function generateLetterAndPreview(user: WUser, context: EngineContext, settings: WhatsAppSettings): Promise<WOutMessage[]> {
+async function generateLetterAndPreview(user: WUser, context: EngineContext, settings: WhatsAppSettings, lang: BotLang): Promise<WOutMessage[]> {
   const letter = context.letter ?? {};
   const draft = letter.draft;
-  if (!draft) return [textMessage("Je n'ai plus votre brouillon en mémoire 🙏 Tapez « menu » pour recommencer la lettre.")];
+  if (!draft) return [textMessage(t(lang, "ltGen.lostDraft"))];
 
   const identity = await findLatestCvIdentity(user.id);
   const letterData: LetterData = {
@@ -1308,7 +1357,7 @@ async function generateLetterAndPreview(user: WUser, context: EngineContext, set
     signature: identity?.fullName ?? user.name,
   };
 
-  const pdfBytes = await generateLetterDocumentPdf(letterData, context.letter?.template ?? "standard");
+  const pdfBytes = await generateLetterDocumentPdf(letterData, context.letter?.template ?? "standard", lang);
   const png = await renderFirstPagePng(pdfBytes);
   const previewBase64 = png.toString("base64");
 
@@ -1329,11 +1378,11 @@ async function generateLetterAndPreview(user: WUser, context: EngineContext, set
   context.lastTxUuid = undefined;
 
   return [
-    { kind: "image", imageBase64: previewBase64, imageMime: "image/png", imageCaption: "Aperçu de votre lettre — page 1" },
-    buttonsMessage("Voici l'aperçu de votre lettre ✨ Le document final est un PDF professionnel, prêt à envoyer aux recruteurs.", [
-      { id: BUTTONS.previewGetPdf, label: "✅ Recevoir le PDF" },
-      { id: BUTTONS.previewEdit, label: "✏️ Modifier" },
-      { id: BUTTONS.previewCancel, label: "❌ Annuler" },
+    { kind: "image", imageBase64: previewBase64, imageMime: "image/png", imageCaption: t(lang, "ltPreview.caption") },
+    buttonsMessage(t(lang, "ltPreview.text"), [
+      { id: BUTTONS.previewGetPdf, label: t(lang, "preview.btn.getPdf") },
+      { id: BUTTONS.previewEdit, label: t(lang, "preview.btn.edit") },
+      { id: BUTTONS.previewCancel, label: t(lang, "preview.btn.cancel") },
     ]),
   ];
 }
@@ -1342,27 +1391,27 @@ async function generateLetterAndPreview(user: WUser, context: EngineContext, set
 // Demande d'emploi — génération + aperçu
 // ------------------------------------------------------------
 
-function formatDemandeDraftMessage(draft: DemandeDraft, position: string, company: string): string {
+function formatDemandeDraftMessage(draft: DemandeDraft, position: string, company: string, lang: BotLang): string {
   const lines = [
-    `Voici le brouillon de votre demande${position !== "" ? ` pour le poste de ${position}` : ""}${company !== "" ? ` chez ${company}` : ""} :`,
+    t(lang, "deDraft.header", { jobSegment: jobSegmentOf(lang, position, company) }),
     "",
-    `— Objet : ${draft.objet}`,
+    t(lang, "deDraft.subject", { subject: draft.objet }),
     "",
     cap(draft.body, 2600),
   ];
   if (draft.highlights.length > 0) {
-    lines.push("", "Atouts retenus :");
+    lines.push("", t(lang, "deDraft.highlightsTitle"));
     for (const highlight of draft.highlights.slice(0, 4)) {
-      lines.push(`• ${highlight}`);
+      lines.push(t(lang, "deDraft.highlightItem", { item: highlight }));
     }
   }
   return lines.join("\n");
 }
 
-async function generateDemandeAndPreview(user: WUser, context: EngineContext, settings: WhatsAppSettings): Promise<WOutMessage[]> {
+async function generateDemandeAndPreview(user: WUser, context: EngineContext, settings: WhatsAppSettings, lang: BotLang): Promise<WOutMessage[]> {
   const demande = context.demande ?? {};
   const draft = demande.draft;
-  if (!draft) return [textMessage("Je n'ai plus votre brouillon en mémoire 🙏 Tapez « menu » pour recommencer la demande.")];
+  if (!draft) return [textMessage(t(lang, "deGen.lostDraft"))];
 
   const identity = await findLatestCvIdentity(user.id);
   const template = context.template ?? "de-administrative";
@@ -1377,11 +1426,11 @@ async function generateDemandeAndPreview(user: WUser, context: EngineContext, se
     recipient: cap(demande.recipient, 120),
     objet: cap(draft.objet, 200),
     body: cap(draft.body, 5000),
-    attachments: "Curriculum Vitæ ; photocopies des diplômes",
+    attachments: t(lang, "deDoc.attachments"),
     highlights: (draft.highlights ?? []).slice(0, 5),
   };
 
-  const pdfBytes = await generateDemandeDocumentPdf(demandeData, template);
+  const pdfBytes = await generateDemandeDocumentPdf(demandeData, template, lang);
   const png = await renderFirstPagePng(pdfBytes);
   const previewBase64 = png.toString("base64");
 
@@ -1402,24 +1451,24 @@ async function generateDemandeAndPreview(user: WUser, context: EngineContext, se
   context.lastTxUuid = undefined;
 
   return [
-    { kind: "image", imageBase64: previewBase64, imageMime: "image/png", imageCaption: "Aperçu de votre demande — page 1" },
-    buttonsMessage("Voici l'aperçu de votre demande d'emploi ✨ Le document final est un PDF administratif prêt à déposer.", [
-      { id: BUTTONS.previewGetPdf, label: "✅ Recevoir le PDF" },
-      { id: BUTTONS.previewEdit, label: "✏️ Modifier" },
-      { id: BUTTONS.previewCancel, label: "❌ Annuler" },
+    { kind: "image", imageBase64: previewBase64, imageMime: "image/png", imageCaption: t(lang, "dePreview.caption") },
+    buttonsMessage(t(lang, "dePreview.text"), [
+      { id: BUTTONS.previewGetPdf, label: t(lang, "preview.btn.getPdf") },
+      { id: BUTTONS.previewEdit, label: t(lang, "preview.btn.edit") },
+      { id: BUTTONS.previewCancel, label: t(lang, "preview.btn.cancel") },
     ]),
   ];
 }
 
-function paymentMessage(uuid: string, amount: number, currency: string, intro?: string): WOutMessage {
-  const headline = intro ?? `Votre document est prêt 🎉 Réglez ${amount} ${currency} pour le recevoir en PDF :`;
+function paymentMessage(uuid: string, amount: number, currency: string, lang: BotLang, intro?: string): WOutMessage {
+  const headline = intro ?? t(lang, "payment.headline", { amount, currency });
   return {
     kind: "payment",
     paymentUrl: `${W_PUBLIC_BASE_URL}/api/whatsapp/mycoolpay/checkout?tx=${uuid}`,
-    paymentLabel: `Payer ${amount} ${currency} — Orange Money / MTN / carte`,
+    paymentLabel: t(lang, "payment.label", { amount, currency }),
     paymentAmount: amount,
     paymentCurrency: currency,
-    text: `${headline}\n\n🔒 Paiement sécurisé My-CoolPay (Orange Money, MTN, carte bancaire).`,
+    text: `${headline}\n\n${t(lang, "payment.secureLine")}`,
   };
 }
 
@@ -1432,12 +1481,13 @@ async function startPayment(
   context: EngineContext,
   settings: WhatsAppSettings,
   kind: "document" | "pack" | "subscription" = "document",
+  lang: BotLang,
 ): Promise<WOutMessage[]> {
   const docId = context.lastDocId;
-  if (!docId) return welcomeMessages(settings);
+  if (!docId) return welcomeMessages(settings, lang);
 
   const doc = await db.wDocument.findUnique({ where: { id: docId } });
-  if (!doc || doc.pdfBase64 === "" || doc.userId !== user.id) return welcomeMessages(settings);
+  if (!doc || doc.pdfBase64 === "" || doc.userId !== user.id) return welcomeMessages(settings, lang);
 
   const amount =
     kind === "pack" ? settings.packPriceXaf : kind === "subscription" ? settings.subMonthlyPriceXaf : doc.priceAmount;
@@ -1462,7 +1512,7 @@ async function startPayment(
 
   await db.wDocument.update({ where: { id: doc.id }, data: { status: "awaiting_payment" } });
   context.lastTxUuid = transaction.providerUuid;
-  return [paymentMessage(transaction.providerUuid, transaction.amount, transaction.currency)];
+  return [paymentMessage(transaction.providerUuid, transaction.amount, transaction.currency, lang)];
 }
 
 /** Crée (ou réutilise) une transaction d'offre SANS document en cours
@@ -1472,6 +1522,7 @@ async function startOfferPayment(
   context: EngineContext,
   settings: WhatsAppSettings,
   kind: "pack" | "subscription",
+  lang: BotLang,
 ): Promise<WOutMessage[]> {
   const amount = kind === "pack" ? settings.packPriceXaf : settings.subMonthlyPriceXaf;
   let transaction = await db.wTransaction.findFirst({
@@ -1495,38 +1546,52 @@ async function startOfferPayment(
   context.lastTxUuid = transaction.providerUuid;
   const intro =
     kind === "pack"
-      ? `🎁 Pack 2 documents — réglez ${amount} ${settings.currency} pour l'activer :`
-      : `📅 Forfait mensuel (${settings.subMonthlyQuota} documents sur 30 jours) — réglez ${amount} ${settings.currency} pour l'activer :`;
-  return [paymentMessage(transaction.providerUuid, transaction.amount, transaction.currency, intro)];
+      ? t(lang, "pay.intro.pack", { amount, currency: settings.currency })
+      : t(lang, "pay.intro.sub", { amount, currency: settings.currency, quota: settings.subMonthlyQuota });
+  return [paymentMessage(transaction.providerUuid, transaction.amount, transaction.currency, lang, intro)];
 }
 
 /** Options de paiement d'un document prêt : à l'unité / pack / forfait
  *  (3 boutons max, labels ≤ 20 caractères). */
-function paymentOptionsMessages(doc: WDocument, settings: WhatsAppSettings): WOutMessage[] {
-  const typeLabel = doc.type === "cv" ? "CV" : doc.type === "lettre" ? "Lettre" : doc.type === "demande" ? "Demande" : "Document";
-  const unitLabel = `📄 ${typeLabel} — ${doc.priceAmount}`;
+function paymentOptionsMessages(doc: WDocument, settings: WhatsAppSettings, lang: BotLang): WOutMessage[] {
+  const typeLabel =
+    doc.type === "cv"
+      ? t(lang, "common.type.cv")
+      : doc.type === "lettre"
+        ? t(lang, "common.type.lettre")
+        : doc.type === "demande"
+          ? t(lang, "common.type.demande")
+          : t(lang, "common.type.document");
+  const unitLabel = t(lang, "payOptions.btn.unit", { type: typeLabel, price: doc.priceAmount });
   return [
     buttonsMessage(
+      t(lang, "payOptions.text", {
+        unitPrice: doc.priceAmount,
+        currency: settings.currency,
+        packPrice: settings.packPriceXaf,
+        subPrice: settings.subMonthlyPriceXaf,
+        subQuota: settings.subMonthlyQuota,
+      }),
       [
-        "Votre document est prêt 🎉 Choisissez votre formule :",
-        "",
-        `📄 *À l'unité* — ${doc.priceAmount} ${settings.currency}`,
-        `🎁 *Pack 2 documents* — ${settings.packPriceXaf} ${settings.currency} (le 2ᵉ offert)`,
-        `📅 *Forfait* — ${settings.subMonthlyPriceXaf} ${settings.currency} : ${settings.subMonthlyQuota} documents/30 jours`,
-        "",
-        "🔒 Paiement sécurisé My-CoolPay (Orange Money, MTN, carte).",
-      ].join("\n"),
-      [
-        { id: BUTTONS.payUnit, label: unitLabel.length <= 20 ? unitLabel : `📄 Unité — ${doc.priceAmount}` },
-        { id: BUTTONS.payPack, label: `🎁 Pack — ${settings.packPriceXaf}` },
-        { id: BUTTONS.paySub, label: `📅 Forfait — ${settings.subMonthlyPriceXaf}` },
+        {
+          id: BUTTONS.payUnit,
+          label: unitLabel.length <= 20 ? unitLabel : t(lang, "payOptions.btn.unitFallback", { price: doc.priceAmount }),
+        },
+        { id: BUTTONS.payPack, label: t(lang, "payOptions.btn.pack", { price: settings.packPriceXaf }) },
+        { id: BUTTONS.paySub, label: t(lang, "payOptions.btn.sub", { price: settings.subMonthlyPriceXaf }) },
       ],
     ),
   ];
 }
 
 /** Étape commune cv_pay / lt_pay / de_pay : recevoir le PDF, modifier, annuler. */
-async function handleDocPay(user: WUser, context: EngineContext, message: WInMessage, settings: WhatsAppSettings): Promise<DispatchResult> {
+async function handleDocPay(
+  user: WUser,
+  context: EngineContext,
+  message: WInMessage,
+  settings: WhatsAppSettings,
+  lang: BotLang,
+): Promise<DispatchResult> {
   const step = context.docType === "lettre" ? "lt_pay" : context.docType === "demande" ? "de_pay" : "cv_pay";
   const action = message.kind === "button" ? message.buttonId : message.kind === "list_reply" ? message.listId : undefined;
 
@@ -1559,6 +1624,7 @@ async function handleDocPay(user: WUser, context: EngineContext, message: WInMes
             { id: transaction.id, userId: user.id, document: doc, user },
             settings,
             context,
+            lang,
           );
           const freshSub = await getActiveSubscription(user.id);
           const reference = freshSub ?? subscription;
@@ -1568,7 +1634,11 @@ async function handleDocPay(user: WUser, context: EngineContext, message: WInMes
             context: { upsellShown: delivery.context.upsellShown },
             messages: [
               textMessage(
-                `🎉 Votre forfait couvre ce document ! Il vous reste *${remaining} documents* sur ${reference.quota} (jusqu'au ${reference.periodEnd.toLocaleDateString("fr-FR")}).`,
+                t(lang, "pay.subCovered", {
+                  remaining,
+                  quota: reference.quota,
+                  date: reference.periodEnd.toLocaleDateString(localeOf(lang)),
+                }),
               ),
               ...delivery.messages,
             ],
@@ -1602,12 +1672,13 @@ async function handleDocPay(user: WUser, context: EngineContext, message: WInMes
             { id: transaction.id, userId: user.id, document: doc, user: freshUser ?? user },
             settings,
             context,
+            lang,
           );
           return {
             step: "welcome",
             context: { upsellShown: delivery.context.upsellShown },
             messages: [
-              textMessage(`🎁 Ce document est couvert par votre pack ! Il vous reste *${freshUser?.packCredits ?? 0} document(s) offert(s)*.`),
+              textMessage(t(lang, "pay.packCovered", { credits: freshUser?.packCredits ?? 0 })),
               ...delivery.messages,
             ],
           };
@@ -1615,31 +1686,31 @@ async function handleDocPay(user: WUser, context: EngineContext, message: WInMes
       }
 
       // 3) Aucune couverture → options de paiement (unité / pack / forfait).
-      return { step, context, messages: paymentOptionsMessages(doc, settings) };
+      return { step, context, messages: paymentOptionsMessages(doc, settings, lang) };
     }
 
     // Document introuvable/vidé : comportement historique conservé.
-    return { step, context, messages: await startPayment(user, context, settings) };
+    return { step, context, messages: await startPayment(user, context, settings, "document", lang) };
   }
 
   if (action === BUTTONS.payUnit) {
-    return { step, context, messages: await startPayment(user, context, settings) };
+    return { step, context, messages: await startPayment(user, context, settings, "document", lang) };
   }
   if (action === BUTTONS.payPack) {
-    return { step, context, messages: await startPayment(user, context, settings, "pack") };
+    return { step, context, messages: await startPayment(user, context, settings, "pack", lang) };
   }
   if (action === BUTTONS.paySub) {
-    return { step, context, messages: await startPayment(user, context, settings, "subscription") };
+    return { step, context, messages: await startPayment(user, context, settings, "subscription", lang) };
   }
 
   if (action === BUTTONS.previewEdit) {
     if (context.docType === "lettre") {
-      return { step: "lt_job", context, messages: [textMessage(LT_JOB_PROMPT)] };
+      return { step: "lt_job", context, messages: [textMessage(t(lang, "ltJob.prompt"))] };
     }
     if (context.docType === "demande") {
-      return { step: "de_job", context, messages: [textMessage(DE_JOB_PROMPT)] };
+      return { step: "de_job", context, messages: [textMessage(t(lang, "deJob.prompt"))] };
     }
-    return { step: "cv_identity", context, messages: [textMessage(IDENTITY_PROMPT)] };
+    return { step: "cv_identity", context, messages: [textMessage(t(lang, "cvIdentity.prompt"))] };
   }
 
   if (action === BUTTONS.previewCancel) {
@@ -1647,7 +1718,7 @@ async function handleDocPay(user: WUser, context: EngineContext, message: WInMes
     return {
       step: "welcome",
       context: fresh,
-      messages: welcomeMessages(settings),
+      messages: welcomeMessages(settings, lang),
     };
   }
 
@@ -1659,17 +1730,17 @@ async function handleDocPay(user: WUser, context: EngineContext, message: WInMes
         step,
         context,
         messages: [
-          { kind: "image", imageBase64: doc.previewBase64, imageMime: "image/png", imageCaption: "Aperçu de votre document — page 1" },
-          buttonsMessage("Que faites-vous ?", [
-            { id: BUTTONS.previewGetPdf, label: "✅ Recevoir le PDF" },
-            { id: BUTTONS.previewEdit, label: "✏️ Modifier" },
-            { id: BUTTONS.previewCancel, label: "❌ Annuler" },
+          { kind: "image", imageBase64: doc.previewBase64, imageMime: "image/png", imageCaption: t(lang, "preview.waitingCaption") },
+          buttonsMessage(t(lang, "preview.waitingQuestion"), [
+            { id: BUTTONS.previewGetPdf, label: t(lang, "preview.btn.getPdf") },
+            { id: BUTTONS.previewEdit, label: t(lang, "preview.btn.edit") },
+            { id: BUTTONS.previewCancel, label: t(lang, "preview.btn.cancel") },
           ]),
         ],
       };
     }
   }
-  return { step: "welcome", context, messages: welcomeMessages(settings) };
+  return { step: "welcome", context, messages: welcomeMessages(settings, lang) };
 }
 
 // ------------------------------------------------------------
@@ -1707,6 +1778,7 @@ async function buildDeliveryMessages(
   tx: DeliveryTransaction,
   settings: WhatsAppSettings,
   context: EngineContext,
+  lang: BotLang,
 ): Promise<{ messages: WOutMessage[]; context: EngineContext }> {
   const messages: WOutMessage[] = [];
 
@@ -1725,52 +1797,55 @@ async function buildDeliveryMessages(
               ? structured.position
               : tx.user.name;
     const dateLabel = new Date().toISOString().slice(0, 10);
-    const prefix = tx.document.type === "cv" ? "CV" : tx.document.type === "demande" ? "Demande" : "Lettre";
+    const prefix =
+      tx.document.type === "cv"
+        ? t(lang, "common.type.cv")
+        : tx.document.type === "demande"
+          ? t(lang, "common.type.demande")
+          : t(lang, "common.type.lettre");
     messages.push({
       kind: "document",
       documentBase64: tx.document.pdfBase64,
       documentFilename: `${prefix}-${slugify(holder) || "CVDirect"}-${dateLabel}.pdf`,
       documentCaption:
         tx.document.type === "cv"
-          ? "Voici votre CV ✅ Bonne chance pour vos candidatures 🍀"
+          ? t(lang, "deliver.cvCaption")
           : tx.document.type === "demande"
-            ? "Voici votre demande d'emploi ✅ Bonne chance pour vos démarches 🍀"
-            : "Voici votre lettre ✅ Bonne chance pour vos candidatures 🍀",
+            ? t(lang, "deliver.demandeCaption")
+            : t(lang, "deliver.lettreCaption"),
     });
   } else {
-    messages.push(
-      textMessage(
-        "Votre paiement est confirmé ✅ mais le document n'est plus disponible (durée de rétention dépassée). Tapez « menu » : nous le régénérerons gratuitement.",
-      ),
-    );
+    messages.push(textMessage(t(lang, "deliver.retention")));
   }
 
   // Message post-livraison (§3.6) + ligne dynamique pack/forfait + upsell
   // d'affiliation UNE seule fois par utilisateur.
   const postLines: string[] = [
-    tx.document?.type === "demande"
-      ? "Besoin d'un CV ou d'une lettre pour compléter votre dossier ? Tapez « menu » ✨"
-      : "Besoin d'une autre offre ? Je peux vous rédiger une lettre de motivation, une demande d'emploi ou un autre CV (tapez « menu »).",
+    tx.document?.type === "demande" ? t(lang, "deliver.post.demande") : t(lang, "deliver.post.other"),
   ];
   const freshUser = await db.wUser.findUnique({ where: { id: tx.userId }, select: { packCredits: true } });
   if ((freshUser?.packCredits ?? 0) > 0) {
-    postLines.push(`(🎁 Il vous reste ${freshUser?.packCredits} document(s) offert(s))`);
+    postLines.push(t(lang, "deliver.post.packCredits", { credits: freshUser?.packCredits ?? 0 }));
   } else {
     const activeSubscription = await getActiveSubscription(tx.userId);
     if (activeSubscription !== null) {
-      postLines.push(`(📅 Forfait : ${subscriptionRemaining(activeSubscription)} document(s) restant(s))`);
+      postLines.push(t(lang, "deliver.post.subRemaining", { remaining: subscriptionRemaining(activeSubscription) }));
     }
   }
   if (!context.upsellShown) {
     context.upsellShown = true;
     postLines.push(
-      `💰 Au fait : partagez votre code *${tx.user.referralCode}* et gagnez ${Math.round(settings.commissionRate * 100)} % sur chaque achat de vos filleuls, pendant ${settings.referralWindowDays} jours après leur arrivée.`,
+      t(lang, "deliver.post.upsell", {
+        code: tx.user.referralCode,
+        rate: Math.round(settings.commissionRate * 100),
+        days: settings.referralWindowDays,
+      }),
     );
   }
   messages.push(
     buttonsMessage(postLines.join("\n\n"), [
-      { id: BUTTONS.menuLetter, label: "✉️ Une lettre" },
-      { id: BUTTONS.menuAffiliation, label: "👥 Affiliation" },
+      { id: BUTTONS.menuLetter, label: t(lang, "deliver.btn.letter") },
+      { id: BUTTONS.menuAffiliation, label: t(lang, "deliver.btn.affiliation") },
     ]),
   );
 
@@ -1792,7 +1867,11 @@ export async function deliverPaidDocument(transaction: WTransaction): Promise<vo
   const settings = await getWhatsAppSettings();
   const state = await db.wConversationState.findUnique({ where: { userId: tx.userId } });
   const context = state ? readContext(state.context) : {};
-  const { messages, context: updatedContext } = await buildDeliveryMessages(tx, settings, context);
+  // Langue de session lue en base (Task 24) : la livraison parle la
+  // langue de l'utilisateur même hors d'un message entrant.
+  const lang = normalizeBotLang(state?.lang);
+  await ensureBotLangReadyBounded(lang);
+  const { messages, context: updatedContext } = await buildDeliveryMessages(tx, settings, context, lang);
 
   // Commission du parrain, réglée à cet instant exact (idempotent).
   await settleCommission(tx);
@@ -1817,71 +1896,69 @@ export async function deliverPaidDocument(transaction: WTransaction): Promise<vo
 // Cartes affiliation / solde / retrait / RGPD
 // ------------------------------------------------------------
 
-async function affiliateCardMessages(user: WUser, settings: WhatsAppSettings): Promise<WOutMessage[]> {
+async function affiliateCardMessages(user: WUser, settings: WhatsAppSettings, lang: BotLang): Promise<WOutMessage[]> {
   const link = `https://wa.me/${W_BUSINESS_NUMBER}?text=${encodeURIComponent(user.referralCode)}`;
   return [
     buttonsMessage(
-      [
-        `Votre code d'affiliation : *${user.referralCode}*`,
-        "",
-        "Partagez ce lien — vos contacts arrivent directement chez CVDirect :",
+      t(lang, "affiliate.card", {
+        code: user.referralCode,
         link,
-        "",
-        `💰 Vous gagnez ${Math.round(settings.commissionRate * 100)} % sur chaque achat de vos filleuls, pendant ${settings.referralWindowDays} jours après leur premier message.`,
-        `💵 Retrait dès ${settings.payoutThresholdXaf} ${settings.currency}.`,
-      ].join("\n"),
+        rate: Math.round(settings.commissionRate * 100),
+        days: settings.referralWindowDays,
+        threshold: settings.payoutThresholdXaf,
+        currency: settings.currency,
+      }),
       [
-        { id: BUTTONS.affiliateEarnings, label: "🔗 Voir mes gains" },
-        { id: BUTTONS.backMenu, label: "👤 Menu" },
+        { id: BUTTONS.affiliateEarnings, label: t(lang, "affiliate.btn.earnings") },
+        { id: BUTTONS.backMenu, label: t(lang, "common.btn.menu") },
       ],
     ),
   ];
 }
 
-async function earningsMessages(user: WUser, settings: WhatsAppSettings): Promise<WOutMessage[]> {
+async function earningsMessages(user: WUser, settings: WhatsAppSettings, lang: BotLang): Promise<WOutMessage[]> {
   const balance = await getAffiliateBalance(user.id);
   const token = await issueMagicLink(user.id);
   const url = `${W_PUBLIC_BASE_URL}/api/whatsapp/dashboard?token=${token}`;
   return [
     buttonsMessage(
-      [
-        "Vos gains d'affiliation :",
-        `💰 À recevoir : ${balance.due} ${settings.currency}`,
-        `✅ Déjà payés : ${balance.paid} ${settings.currency}`,
-        `👥 Filleuls : ${balance.totalReferrals} (dont ${balance.activeAttributions} en fenêtre d'attribution)`,
-        "",
-        `📊 Tableau de bord détaillé (lien valable 30 jours) :`,
+      t(lang, "earnings.text", {
+        due: balance.due,
+        currency: settings.currency,
+        paid: balance.paid,
+        total: balance.totalReferrals,
+        active: balance.activeAttributions,
         url,
-      ].join("\n"),
-      [{ id: BUTTONS.backMenu, label: "👤 Menu" }],
+      }),
+      [{ id: BUTTONS.backMenu, label: t(lang, "common.btn.menu") }],
     ),
   ];
 }
 
-async function balanceMessages(user: WUser, settings: WhatsAppSettings): Promise<WOutMessage[]> {
+async function balanceMessages(user: WUser, settings: WhatsAppSettings, lang: BotLang): Promise<WOutMessage[]> {
   const balance = await getAffiliateBalance(user.id);
   const canWithdraw = balance.due >= settings.payoutThresholdXaf && balance.due > 0;
   return [
     buttonsMessage(
-      [
-        "Solde de vos commissions :",
-        `💰 À recevoir : ${balance.due} ${settings.currency}`,
-        `✅ Déjà payés : ${balance.paid} ${settings.currency}`,
-        `👥 Filleuls : ${balance.totalReferrals} (dont ${balance.activeAttributions} en fenêtre d'attribution)`,
-        "",
-        `Seuil de retrait : ${settings.payoutThresholdXaf} ${settings.currency}.`,
-      ].join("\n"),
+      t(lang, "balance.text", {
+        due: balance.due,
+        currency: settings.currency,
+        paid: balance.paid,
+        total: balance.totalReferrals,
+        active: balance.activeAttributions,
+        threshold: settings.payoutThresholdXaf,
+      }),
       canWithdraw
         ? [
-            { id: BUTTONS.payoutRequest, label: "💵 Retirer" },
-            { id: BUTTONS.backMenu, label: "👤 Menu" },
+            { id: BUTTONS.payoutRequest, label: t(lang, "payout.btn.withdraw") },
+            { id: BUTTONS.backMenu, label: t(lang, "common.btn.menu") },
           ]
-        : [{ id: BUTTONS.backMenu, label: "👤 Menu" }],
+        : [{ id: BUTTONS.backMenu, label: t(lang, "common.btn.menu") }],
     ),
   ];
 }
 
-async function payoutMessages(user: WUser, settings: WhatsAppSettings): Promise<WOutMessage[]> {
+async function payoutMessages(user: WUser, settings: WhatsAppSettings, lang: BotLang): Promise<WOutMessage[]> {
   const balance = await getAffiliateBalance(user.id);
   const pending = await db.wPayoutRequest.findFirst({
     where: { userId: user.id, status: { in: ["requested", "processing"] } },
@@ -1891,8 +1968,8 @@ async function payoutMessages(user: WUser, settings: WhatsAppSettings): Promise<
   if (pending) {
     return [
       buttonsMessage(
-        `Votre demande de retrait de ${pending.amount} ${pending.currency} est déjà en cours de traitement ✅ Patience, le virement arrive via My-CoolPay.`,
-        [{ id: BUTTONS.backMenu, label: "👤 Menu" }],
+        t(lang, "payout.pending", { amount: pending.amount, currency: pending.currency }),
+        [{ id: BUTTONS.backMenu, label: t(lang, "common.btn.menu") }],
       ),
     ];
   }
@@ -1909,30 +1986,25 @@ async function payoutMessages(user: WUser, settings: WhatsAppSettings): Promise<
     });
     return [
       buttonsMessage(
-        [
-          "Demande de retrait enregistrée ✅",
-          "",
-          `Montant : ${balance.due} ${settings.currency}`,
-          "Le virement sera effectué via My-CoolPay sous 48 h ouvrées.",
-        ].join("\n"),
-        [{ id: BUTTONS.backMenu, label: "👤 Menu" }],
+        t(lang, "payout.registered", { amount: balance.due, currency: settings.currency }),
+        [{ id: BUTTONS.backMenu, label: t(lang, "common.btn.menu") }],
       ),
     ];
   }
 
   return [
     buttonsMessage(
-      `Votre solde (${balance.due} ${settings.currency}) n'atteint pas encore le seuil de retrait (${settings.payoutThresholdXaf} ${settings.currency}). Continuez à partager votre code 😉`,
-      [{ id: BUTTONS.backMenu, label: "👤 Menu" }],
+      t(lang, "payout.belowThreshold", {
+        due: balance.due,
+        currency: settings.currency,
+        threshold: settings.payoutThresholdXaf,
+      }),
+      [{ id: BUTTONS.backMenu, label: t(lang, "common.btn.menu") }],
     ),
   ];
 }
 
-const GDPR_REQUEST_MESSAGE =
-  "Vous demandez la suppression de TOUTES vos données CVDirect : profil, conversation, documents, historique d'affiliation et commissions. Cette action est définitive.\n\nConfirmez-vous la suppression ?";
-
-const GDPR_FAREWELL =
-  "Toutes vos données ont été supprimées 🗑️ Merci d'avoir utilisé CVDirect — votre code d'affiliation est désactivé. À bientôt !";
+// (Messages RGPD : t(lang, "gdpr.request") / t(lang, "gdpr.farewell") — voir dispatch.)
 
 // ------------------------------------------------------------
 // Dispatch (la state machine)
@@ -1947,6 +2019,10 @@ interface DispatchInput {
   /** Transcription du vocal reçu (message substitué en texte) —
    *  active le chemin « dictée de parcours » dans cv_mode. */
   voiceTranscript?: string;
+  /** Langue de session (déjà résolue/préparée par processIncomingMessage). */
+  lang: BotLang;
+  /** Vrai si la langue vient de basculer sur CE message (notice en tête). */
+  langSwitched?: boolean;
 }
 
 interface DispatchResult {
@@ -1958,6 +2034,7 @@ interface DispatchResult {
 
 async function dispatch(input: DispatchInput): Promise<DispatchResult> {
   const { user, context, message, settings } = input;
+  const lang = input.lang;
   const voiceTranscript = input.voiceTranscript ?? "";
   const step = input.step;
   const text = (message.text ?? "").trim();
@@ -1965,72 +2042,128 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
   const action = message.kind === "button" ? message.buttonId : message.kind === "list_reply" ? message.listId : undefined;
 
   // ---- Commandes globales (n'importe quelle étape) ----
-  if (flat === "aide" || flat === "menu" || flat === "help" || action === BUTTONS.backMenu) {
-    return { step: "welcome", context, messages: welcomeMessages(settings) };
+  // Task 24 : synonymes anglais AJOUTÉS — les français restent prioritaires.
+  // Task 24-E : idem pour les langues étendues (MENU_KEYWORDS).
+  if (
+    flat === "aide" ||
+    flat === "menu" ||
+    flat === "help" ||
+    flat === "start" ||
+    flat === "home" ||
+    MENU_KEYWORDS.has(flat) ||
+    action === BUTTONS.backMenu
+  ) {
+    return { step: "welcome", context, messages: welcomeMessages(settings, lang) };
   }
-  if (flat === "affilie" || flat === "affilies" || flat === "affiliation" || flat === "parrainage" || action === BUTTONS.menuAffiliation) {
-    return { step, context, messages: await affiliateCardMessages(user, settings) };
+  if (
+    flat === "affilie" ||
+    flat === "affilies" ||
+    flat === "affiliation" ||
+    flat === "parrainage" ||
+    flat === "referral" ||
+    flat === "referrals" ||
+    flat === "affiliate" ||
+    action === BUTTONS.menuAffiliation
+  ) {
+    return { step, context, messages: await affiliateCardMessages(user, settings, lang) };
   }
-  if (action === BUTTONS.affiliateEarnings || flat === "gains") {
-    return { step, context, messages: await earningsMessages(user, settings) };
+  if (action === BUTTONS.affiliateEarnings || flat === "gains" || flat === "earnings" || flat === "ganancias" || flat === "ganhos" || flat === "guadagni" || flat === "gewinne") {
+    return { step, context, messages: await earningsMessages(user, settings, lang) };
   }
-  if (flat === "solde") {
-    return { step, context, messages: await balanceMessages(user, settings) };
+  if (flat === "solde" || flat === "balance" || flat === "saldo") {
+    return { step, context, messages: await balanceMessages(user, settings, lang) };
   }
-  if (flat === "retirer" || flat === "retrait" || action === BUTTONS.payoutRequest) {
-    return { step, context, messages: await payoutMessages(user, settings) };
+  if (
+    flat === "retirer" ||
+    flat === "retrait" ||
+    flat === "withdraw" ||
+    flat === "payout" ||
+    flat === "retirar" ||
+    action === BUTTONS.payoutRequest
+  ) {
+    return { step, context, messages: await payoutMessages(user, settings, lang) };
   }
   // Commande « abonnement » / « forfait » : statut du forfait actif, ou
   // menu des offres si aucun forfait n'est actif (même message que le step).
-  if (flat === "abonnement" || flat === "abonnements" || flat === "forfait") {
+  if (flat === "abonnement" || flat === "abonnements" || flat === "forfait" || flat === "subscription" || flat === "plan" || flat === "suscripcion" || flat === "assinatura" || flat === "abbonamento") {
     const subscription = await getActiveSubscription(user.id);
     if (subscription !== null) {
-      return { step, context, messages: subscriptionStatusMessages(subscription) };
+      return { step, context, messages: subscriptionStatusMessages(subscription, lang) };
     }
-    return { step: "offers", context, messages: offersMessages(settings) };
+    return { step: "offers", context, messages: offersMessages(settings, lang) };
   }
-  if (flat.startsWith("supprimer mes donnees") || flat === "suppression") {
-    return { step: "gdpr_confirm", context, messages: [buttonsMessage(GDPR_REQUEST_MESSAGE, [{ id: BUTTONS.gdprConfirm, label: "✅ Confirmer" }, { id: BUTTONS.gdprCancel, label: "❌ Annuler" }])] };
+  if (
+    flat.startsWith("supprimer mes donnees") ||
+    flat.includes("delete my data") ||
+    flat === "suppression" ||
+    flat.includes("borrar mis datos") ||
+    flat.includes("apagar meus dados") ||
+    flat.includes("elimina i miei dati") ||
+    flat.includes("meine daten loschen")
+  ) {
+    return {
+      step: "gdpr_confirm",
+      context,
+      messages: [
+        buttonsMessage(t(lang, "gdpr.request"), [
+          { id: BUTTONS.gdprConfirm, label: t(lang, "gdpr.btn.confirm") },
+          { id: BUTTONS.gdprCancel, label: t(lang, "gdpr.btn.cancel") },
+        ]),
+      ],
+    };
   }
 
   // ---- Confirmation RGPD ----
   if (step === "gdpr_confirm") {
-    if (action === BUTTONS.gdprConfirm || flat === "oui" || flat === "confirmer") {
-      return { step: "welcome", context: {}, messages: [textMessage(GDPR_FAREWELL)], deleteUser: true };
+    if (action === BUTTONS.gdprConfirm || flat === "oui" || flat === "confirmer" || flat === "yes" || flat === "confirm" || flat === "si" || flat === "sim" || flat === "ja" || flat === "نعم" || flat === "confirmar" || flat === "confermare" || flat === "bestatigen") {
+      return { step: "welcome", context: {}, messages: [textMessage(t(lang, "gdpr.farewell"))], deleteUser: true };
     }
-    return { step: "welcome", context, messages: welcomeMessages(settings) };
+    return { step: "welcome", context, messages: welcomeMessages(settings, lang) };
   }
 
   // ---- Accueil ----
   if (step === "welcome") {
     if (action === BUTTONS.menuCv || /(^|\s)cv(\s|$)|curriculum/.test(flat)) {
       context.docType = "cv";
-      return { step: "cv_template", context, messages: await templateGalleryMessages("cv") };
+      return { step: "cv_template", context, messages: await templateGalleryMessages("cv", lang) };
     }
-    if (action === BUTTONS.menuLetter || flat.includes("lettre") || flat.includes("motivation")) {
+    if (action === BUTTONS.menuLetter || flat.includes("lettre") || flat.includes("motivation") || flat.includes("letter") || flat.includes("carta") || flat.includes("anschreiben")) {
       context.docType = "lettre";
-      return { step: "lt_template", context, messages: await templateGalleryMessages("lettre") };
+      return { step: "lt_template", context, messages: await templateGalleryMessages("lettre", lang) };
     }
-    if (action === BUTTONS.menuDemande || flat.includes("demande")) {
+    if (action === BUTTONS.menuDemande || flat.includes("demande") || flat.includes("application") || flat.includes("solicitud") || flat.includes("pedido") || flat.includes("domanda") || flat.includes("stellengesuch")) {
       context.docType = "demande";
-      return { step: "de_template", context, messages: await templateGalleryMessages("demande") };
+      return { step: "de_template", context, messages: await templateGalleryMessages("demande", lang) };
     }
-    if (action === BUTTONS.menuOffers || flat.includes("offre") || flat.includes("tarif") || flat.includes("prix")) {
-      return { step: "offers", context, messages: offersMessages(settings) };
+    if (
+      action === BUTTONS.menuOffers ||
+      flat.includes("offre") ||
+      flat.includes("tarif") ||
+      flat.includes("prix") ||
+      flat.includes("offer") ||
+      flat.includes("price") ||
+      flat.includes("pricing") ||
+      flat.includes("deal") ||
+      flat.includes("oferta") ||
+      flat.includes("preco") ||
+      flat.includes("preis") ||
+      flat.includes("angebote")
+    ) {
+      return { step: "offers", context, messages: offersMessages(settings, lang) };
     }
-    return { step: "welcome", context, messages: welcomeMessages(settings) };
+    return { step: "welcome", context, messages: welcomeMessages(settings, lang) };
   }
 
   // ---- Offres tarifaires (pack 2 documents / forfait mensuel) ----
   if (step === "offers") {
     if (action === BUTTONS.buyPack) {
-      return { step: "offers", context, messages: await startOfferPayment(user, context, settings, "pack") };
+      return { step: "offers", context, messages: await startOfferPayment(user, context, settings, "pack", lang) };
     }
     if (action === BUTTONS.buySub) {
-      return { step: "offers", context, messages: await startOfferPayment(user, context, settings, "subscription") };
+      return { step: "offers", context, messages: await startOfferPayment(user, context, settings, "subscription", lang) };
     }
     // « menu » / bouton Menu → accueil (commandes globales) ; sinon re-affichage.
-    return { step: "offers", context, messages: offersMessages(settings) };
+    return { step: "offers", context, messages: offersMessages(settings, lang) };
   }
 
   // ---- Parcours CV ----
@@ -2040,18 +2173,18 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
     const choice = resolveTemplateChoice("cv", message);
     if (choice !== undefined) {
       context.template = choice;
-      return { step: "cv_template", context, messages: await templateConfirmMessages("cv", choice) };
+      return { step: "cv_template", context, messages: await templateConfirmMessages("cv", choice, lang) };
     }
     // (2) Confirmation (bouton tpl_confirm ou texte libre) → étape suivante.
     if ((action === BUTTONS.templateConfirm || isTemplateConfirmText(flat)) && context.template !== undefined) {
-      return { step: "cv_mode", context, messages: [cvModeButtons()] };
+      return { step: "cv_mode", context, messages: [cvModeButtons(lang)] };
     }
     // (3)+(4) Changement explicite (tpl_change / « changer », « autre »…)
     //     ou entrée non reconnue → galerie complète (avec aperçus).
     if (action === BUTTONS.templateChange || isTemplateChangeText(flat)) {
-      return { step: "cv_template", context, messages: await templateGalleryMessages("cv") };
+      return { step: "cv_template", context, messages: await templateGalleryMessages("cv", lang) };
     }
-    return { step: "cv_template", context, messages: await templateGalleryMessages("cv") };
+    return { step: "cv_template", context, messages: await templateGalleryMessages("cv", lang) };
   }
 
   if (step === "cv_mode" || step === "cv_identity") {
@@ -2061,22 +2194,22 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
     // texte et suit les branches normales ci-dessous.
     if (voiceTranscript.length >= VOICE_DICTATION_MIN_CHARS) {
       try {
-        const extracted = await extractCvFromVoiceText(voiceTranscript);
+        const extracted = await extractCvFromVoiceText(voiceTranscript, lang);
         if (hasAnyCvData(extracted)) {
           mergeExtracted(context, extracted);
           return {
             step: "cv_confirm",
             context,
             messages: [
-              buttonsMessage(cvConfirmSummary(context.cv ?? {}), [
-                { id: BUTTONS.cvConfirmOk, label: "✅ C'est bon" },
-                { id: BUTTONS.cvConfirmEdit, label: "✏️ Compléter/Corriger" },
+              buttonsMessage(cvConfirmSummary(context.cv ?? {}, lang), [
+                { id: BUTTONS.cvConfirmOk, label: t(lang, "cvConfirm.btn.ok") },
+                { id: BUTTONS.cvConfirmEdit, label: t(lang, "cvConfirm.btn.edit") },
               ]),
             ],
           };
         }
       } catch (error) {
-        console.error("[whatsapp/engine] extraction dictée vocale impossible :", error);
+        console.error("[whatsapp/engine] extraction dictee vocale impossible :", error);
         // Repli volontaire : la transcription suit le chemin texte.
       }
     }
@@ -2084,31 +2217,48 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
     // Photo / PDF reçu → extraction IA puis confirmation.
     if (message.kind === "image" || message.kind === "document") {
       try {
-        const extracted = await tryExtractCv(message);
+        const extracted = await tryExtractCv(message, lang);
         if (extracted) {
           mergeExtracted(context, extracted);
           return {
             step: "cv_confirm",
             context,
             messages: [
-              buttonsMessage(cvConfirmSummary(context.cv ?? {}), [
-                { id: BUTTONS.cvConfirmOk, label: "✅ C'est bon" },
-                { id: BUTTONS.cvConfirmEdit, label: "✏️ Compléter/Corriger" },
+              buttonsMessage(cvConfirmSummary(context.cv ?? {}, lang), [
+                { id: BUTTONS.cvConfirmOk, label: t(lang, "cvConfirm.btn.ok") },
+                { id: BUTTONS.cvConfirmEdit, label: t(lang, "cvConfirm.btn.edit") },
               ]),
             ],
           };
         }
       } catch (error) {
         console.error("[whatsapp/engine] extraction CV impossible :", error);
-        return { step: "cv_mode", context, messages: [textMessage(EXTRACTION_ERROR_MESSAGE)] };
+        return { step: "cv_mode", context, messages: [textMessage(t(lang, "extract.error"))] };
       }
     }
 
-    if (action === BUTTONS.modeFill || flat.includes("remplir") || flat.includes("saisir")) {
-      return { step: "cv_identity", context, messages: [textMessage(IDENTITY_PROMPT)] };
+    if (
+      action === BUTTONS.modeFill ||
+      flat.includes("remplir") ||
+      flat.includes("saisir") ||
+      flat.includes("fill") ||
+      flat.includes("write") ||
+      flat.includes("llenar") ||
+      flat.includes("escribir") ||
+      flat.includes("preencher") ||
+      flat.includes("compila") ||
+      flat.includes("ausfullen")
+    ) {
+      return { step: "cv_identity", context, messages: [textMessage(t(lang, "cvIdentity.prompt"))] };
     }
-    if (action === BUTTONS.modePhoto || flat.includes("photo") || flat.includes("deja") || flat.includes("déjà")) {
-      return { step: "cv_mode", context, messages: [cvPhotoPrompt()] };
+    if (
+      action === BUTTONS.modePhoto ||
+      flat.includes("photo") ||
+      flat.includes("deja") ||
+      flat.includes("already") ||
+      flat.includes("foto")
+    ) {
+      return { step: "cv_mode", context, messages: [cvPhotoPrompt(lang)] };
     }
     // Mode dictée vocale : invite à raconter son parcours à la voix.
     if (
@@ -2117,15 +2267,29 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
       flat.includes("vocal") ||
       flat.includes("dict") ||
       flat.includes("decri") ||
-      flat.includes("racont")
+      flat.includes("racont") ||
+      flat.includes("voice") ||
+      flat.includes("speak") ||
+      flat.includes("talk") ||
+      flat.includes("tell") ||
+      flat.includes("dictate") ||
+      flat.includes("record") ||
+      flat.includes("voz") ||
+      flat.includes("voce") ||
+      flat.includes("stimme") ||
+      flat.includes("صوت")
     ) {
-      return { step: "cv_mode", context, messages: [voiceDictationPrompt()] };
+      return { step: "cv_mode", context, messages: [voiceDictationPrompt(lang)] };
     }
 
     if (step === "cv_identity" && text !== "") {
       const identity = parseIdentityBlock(text);
       if (identity.name === "" && identity.email === "" && identity.phone === "") {
-        return { step: "cv_identity", context, messages: [textMessage(`Je n'ai pas compris 😅 Relisez le format :\n\n${IDENTITY_PROMPT}`)] };
+        return {
+          step: "cv_identity",
+          context,
+          messages: [textMessage(t(lang, "cvIdentity.notUnderstood", { prompt: t(lang, "cvIdentity.prompt") }))],
+        };
       }
       const cv = context.cv ?? {};
       context.cv = {
@@ -2139,29 +2303,54 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
       if (user.name === "" && identity.name !== "") {
         await db.wUser.update({ where: { id: user.id }, data: { name: identity.name } }).catch(() => undefined);
       }
-      return { step: "cv_summary", context, messages: [textMessage(SUMMARY_PROMPT)] };
+      return { step: "cv_summary", context, messages: [textMessage(t(lang, "cvSummary.prompt"))] };
     }
 
     if (step === "cv_mode") {
-      return { step: "cv_mode", context, messages: [cvModeButtons()] };
+      return { step: "cv_mode", context, messages: [cvModeButtons(lang)] };
     }
-    return { step: "cv_identity", context, messages: [textMessage(IDENTITY_PROMPT)] };
+    return { step: "cv_identity", context, messages: [textMessage(t(lang, "cvIdentity.prompt"))] };
   }
 
   if (step === "cv_confirm") {
-    if (action === BUTTONS.cvConfirmOk || flat === "c'est bon" || flat === "ok") {
-      return { step: "cv_photo", context, messages: [cvPhotoAskButtons()] };
+    if (action === BUTTONS.cvConfirmOk || flat === "c'est bon" || flat === "ok" ||
+      flat === "that's good" ||
+      flat === "thats good" ||
+      flat === "all good" ||
+      flat === "yes" ||
+      flat === "looks good" ||
+      flat === "perfect" ||
+      flat === "si" ||
+      flat === "sim" ||
+      flat === "ja" ||
+      flat === "vale" ||
+      flat === "نعم"
+    ) {
+      return { step: "cv_photo", context, messages: [cvPhotoAskButtons(lang)] };
     }
-    if (action === BUTTONS.cvConfirmEdit || flat.includes("completer") || flat.includes("corriger")) {
-      return { step: "cv_identity", context, messages: [textMessage(IDENTITY_PROMPT)] };
+    if (
+      action === BUTTONS.cvConfirmEdit ||
+      flat.includes("completer") ||
+      flat.includes("corriger") ||
+      flat.includes("complete") ||
+      flat.includes("correct") ||
+      flat.includes("fix") ||
+      flat.includes("corregir") ||
+      flat.includes("completar") ||
+      flat.includes("corrigir") ||
+      flat.includes("completare") ||
+      flat.includes("korrigieren") ||
+      flat.includes("erganzen")
+    ) {
+      return { step: "cv_identity", context, messages: [textMessage(t(lang, "cvIdentity.prompt"))] };
     }
     return {
       step: "cv_confirm",
       context,
       messages: [
-        buttonsMessage(cvConfirmSummary(context.cv ?? {}), [
-          { id: BUTTONS.cvConfirmOk, label: "✅ C'est bon" },
-          { id: BUTTONS.cvConfirmEdit, label: "✏️ Compléter/Corriger" },
+        buttonsMessage(cvConfirmSummary(context.cv ?? {}, lang), [
+          { id: BUTTONS.cvConfirmOk, label: t(lang, "cvConfirm.btn.ok") },
+          { id: BUTTONS.cvConfirmEdit, label: t(lang, "cvConfirm.btn.edit") },
         ]),
       ],
     };
@@ -2169,133 +2358,152 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
 
   if (step === "cv_summary") {
     const cv = context.cv ?? {};
-    if (flat === "passer" || flat === "passer l'etape" || flat === "skip") {
-      return { step: "cv_experience", context, messages: [textMessage(EXPERIENCE_PROMPT)] };
+    if (SKIP_KEYWORDS.has(flat)) {
+      return { step: "cv_experience", context, messages: [textMessage(t(lang, "cvExperience.prompt"))] };
     }
     if (text !== "") {
       context.cv = { ...cv, summary: cap(text, 2000) };
-      return { step: "cv_experience", context, messages: [textMessage(EXPERIENCE_PROMPT)] };
+      return { step: "cv_experience", context, messages: [textMessage(t(lang, "cvExperience.prompt"))] };
     }
-    return { step: "cv_summary", context, messages: [textMessage(SUMMARY_PROMPT)] };
+    return { step: "cv_summary", context, messages: [textMessage(t(lang, "cvSummary.prompt"))] };
   }
 
   if (step === "cv_experience") {
     const cv = context.cv ?? {};
     if (action === BUTTONS.expAdd) {
-      return { step: "cv_experience", context, messages: [textMessage("Envoyez la suivante 👇")] };
+      return { step: "cv_experience", context, messages: [textMessage(t(lang, "cvExperience.next"))] };
     }
     if (action === BUTTONS.expDone) {
-      return { step: "cv_education", context, messages: [textMessage(EDUCATION_PROMPT)] };
+      return { step: "cv_education", context, messages: [textMessage(t(lang, "cvEducation.prompt"))] };
     }
-    if (flat === "passer" || flat === "aucune") {
-      return { step: "cv_education", context, messages: [textMessage(EDUCATION_PROMPT)] };
+    if (SKIP_KEYWORDS.has(flat)) {
+      return { step: "cv_education", context, messages: [textMessage(t(lang, "cvEducation.prompt"))] };
     }
     if (text !== "") {
       const experience = parseExperienceBlock(text);
       if (!experience) {
-        return { step: "cv_experience", context, messages: [textMessage(`Je n'ai pas compris 😅 Une expérience par message :\n\n${EXPERIENCE_PROMPT}`)] };
+        return {
+          step: "cv_experience",
+          context,
+          messages: [textMessage(t(lang, "cvExperience.notUnderstood", { prompt: t(lang, "cvExperience.prompt") }))],
+        };
       }
       context.cv = { ...cv, experiences: [...(cv.experiences ?? []), experience].slice(0, 15) };
-      const label = `${experience.position}${experience.company !== "" ? ` chez ${experience.company}` : ""}`;
+      const label =
+        experience.position +
+        (experience.company !== "" ? t(lang, "common.cheCompany", { company: experience.company }) : "");
       return {
         step: "cv_experience",
         context,
         messages: [
-          buttonsMessage(`Ajouté : ${label} ✅\n\nVoulez-vous ajouter une autre expérience ?`, [
-            { id: BUTTONS.expAdd, label: "➕ Ajouter une autre" },
-            { id: BUTTONS.expDone, label: "✅ Terminer" },
+          buttonsMessage(t(lang, "cvExperience.added", { label }), [
+            { id: BUTTONS.expAdd, label: t(lang, "cvExperience.btn.add") },
+            { id: BUTTONS.expDone, label: t(lang, "cvExperience.btn.done") },
           ]),
         ],
       };
     }
-    return { step: "cv_experience", context, messages: [textMessage(EXPERIENCE_PROMPT)] };
+    return { step: "cv_experience", context, messages: [textMessage(t(lang, "cvExperience.prompt"))] };
   }
 
   if (step === "cv_education") {
     const cv = context.cv ?? {};
     if (action === BUTTONS.expDone) {
-      return { step: "cv_skills", context, messages: [textMessage(SKILLS_PROMPT)] };
+      return { step: "cv_skills", context, messages: [textMessage(t(lang, "cvSkills.prompt"))] };
     }
     if (action === BUTTONS.expAdd) {
-      return { step: "cv_education", context, messages: [textMessage("Envoyez la formation suivante 👇")] };
+      return { step: "cv_education", context, messages: [textMessage(t(lang, "cvEducation.next"))] };
     }
-    if (flat === "passer" || flat === "aucune") {
-      return { step: "cv_skills", context, messages: [textMessage(SKILLS_PROMPT)] };
+    if (SKIP_KEYWORDS.has(flat)) {
+      return { step: "cv_skills", context, messages: [textMessage(t(lang, "cvSkills.prompt"))] };
     }
     if (text !== "") {
       const education = parseEducationBlock(text);
       if (!education) {
-        return { step: "cv_education", context, messages: [textMessage(`Je n'ai pas compris 😅 Une formation par message :\n\n${EDUCATION_PROMPT}`)] };
+        return {
+          step: "cv_education",
+          context,
+          messages: [textMessage(t(lang, "cvEducation.notUnderstood", { prompt: t(lang, "cvEducation.prompt") }))],
+        };
       }
       context.cv = { ...cv, education: [...(cv.education ?? []), education].slice(0, 10) };
-      const label = `${education.degree}${education.school !== "" ? ` — ${education.school}` : ""}`;
+      const label =
+        education.degree +
+        (education.school !== "" ? t(lang, "common.dashSchool", { school: education.school }) : "");
       return {
         step: "cv_education",
         context,
         messages: [
-          buttonsMessage(`Ajouté : ${label} ✅\n\nUne autre formation ?`, [
-            { id: BUTTONS.expAdd, label: "➕ Ajouter une autre" },
-            { id: BUTTONS.expDone, label: "✅ Terminer" },
+          buttonsMessage(t(lang, "cvEducation.added", { label }), [
+            { id: BUTTONS.expAdd, label: t(lang, "cvExperience.btn.add") },
+            { id: BUTTONS.expDone, label: t(lang, "cvExperience.btn.done") },
           ]),
         ],
       };
     }
-    return { step: "cv_education", context, messages: [textMessage(EDUCATION_PROMPT)] };
+    return { step: "cv_education", context, messages: [textMessage(t(lang, "cvEducation.prompt"))] };
   }
 
   if (step === "cv_skills") {
-    if (flat === "passer" || flat === "aucune") {
-      return { step: "cv_photo", context, messages: [cvPhotoAskButtons()] };
+    if (SKIP_KEYWORDS.has(flat)) {
+      return { step: "cv_photo", context, messages: [cvPhotoAskButtons(lang)] };
     }
     if (text !== "") {
-      const parsed = parseSkillsList(text);
+      const parsed = parseSkillsList(text, lang);
       const cv = context.cv ?? {};
       context.cv = {
         ...cv,
         skills: parsed.skills,
         languages: parsed.languages.length > 0 ? parsed.languages : cv.languages,
       };
-      return { step: "cv_photo", context, messages: [cvPhotoAskButtons()] };
+      return { step: "cv_photo", context, messages: [cvPhotoAskButtons(lang)] };
     }
-    return { step: "cv_skills", context, messages: [textMessage(SKILLS_PROMPT)] };
+    return { step: "cv_skills", context, messages: [textMessage(t(lang, "cvSkills.prompt"))] };
   }
 
   // ---- Étape photo de profil (envoyée dans la discussion) ----
   if (step === "cv_photo") {
     // Photo reçue → stockée dans un DRAFT → génération proposée.
     if (message.kind === "image") {
-      const messages = await storeCvPhoto(user, context, message);
+      const messages = await storeCvPhoto(user, context, message, lang);
       return { step: "cv_photo", context, messages };
     }
     if (action === BUTTONS.previewGetPdf) {
       try {
-        const messages = await generateCvAndPreview(user, context, settings);
+        const messages = await generateCvAndPreview(user, context, settings, lang);
         return { step: "cv_pay", context, messages };
       } catch (error) {
-        console.error("[whatsapp/engine] génération CV impossible :", error);
-        return { step: "cv_photo", context, messages: [textMessage("La génération du CV a échoué 🙏 Réessayez — ou tapez « menu ».")] };
+        console.error("[whatsapp/engine] generation CV impossible :", error);
+        return { step: "cv_photo", context, messages: [textMessage(t(lang, "cvGen.err"))] };
       }
     }
-    if (action === BUTTONS.cvPhotoSkip || flat.includes("sans photo") || flat === "passer" || flat === "aucune") {
+    if (
+      action === BUTTONS.cvPhotoSkip ||
+      flat.includes("sans photo") ||
+      flat.includes("no photo") ||
+      flat.includes("without photo") ||
+      NO_PHOTO_KEYWORDS.some((word) => flat.includes(word)) ||
+      SKIP_KEYWORDS.has(flat)
+    ) {
       try {
-        const messages = await generateCvAndPreview(user, context, settings);
+        const messages = await generateCvAndPreview(user, context, settings, lang);
         return { step: "cv_pay", context, messages };
       } catch (error) {
-        console.error("[whatsapp/engine] génération CV impossible :", error);
-        return { step: "cv_photo", context, messages: [textMessage("La génération du CV a échoué 🙏 Réessayez — ou tapez « menu ».")] };
+        console.error("[whatsapp/engine] generation CV impossible :", error);
+        return { step: "cv_photo", context, messages: [textMessage(t(lang, "cvGen.err"))] };
       }
     }
     if (action === BUTTONS.cvPhotoReplace) {
-      return { step: "cv_photo", context, messages: [textMessage("Envoyez la nouvelle photo 👇 (touche 📷 / 📎)")] };
+      return { step: "cv_photo", context, messages: [textMessage(t(lang, "cvPhoto.replacePrompt"))] };
     }
     if (action === BUTTONS.cvPhotoAdd || flat.includes("photo")) {
-      return { step: "cv_photo", context, messages: [textMessage("Envoyez votre photo ici même (touche 📷 / 📎) — ou tapez « sans photo » pour continuer sans elle.")] };
+      return { step: "cv_photo", context, messages: [textMessage(t(lang, "cvPhoto.addPrompt"))] };
     }
-    return { step: "cv_photo", context, messages: [cvPhotoAskButtons()] };
+    return { step: "cv_photo", context, messages: [cvPhotoAskButtons(lang)] };
   }
 
   if (step === "cv_pay") {
-    return handleDocPay(user, context, message, settings);
+    return handleDocPay(user, context, message, settings, lang);
   }
 
   // ---- Parcours lettre ----
@@ -2304,17 +2512,17 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
     const choice = resolveTemplateChoice("lettre", message);
     if (choice !== undefined) {
       context.letter = { ...context.letter, template: choice };
-      return { step: "lt_template", context, messages: await templateConfirmMessages("lettre", choice) };
+      return { step: "lt_template", context, messages: await templateConfirmMessages("lettre", choice, lang) };
     }
     // (2) Confirmation → poste/entreprise.
     if ((action === BUTTONS.templateConfirm || isTemplateConfirmText(flat)) && context.letter?.template !== undefined) {
-      return { step: "lt_job", context, messages: [textMessage(LT_JOB_PROMPT)] };
+      return { step: "lt_job", context, messages: [textMessage(t(lang, "ltJob.prompt"))] };
     }
     // (3) Changement explicite → galerie complète ; (4) sinon idem.
     if (action === BUTTONS.templateChange || isTemplateChangeText(flat)) {
-      return { step: "lt_template", context, messages: await templateGalleryMessages("lettre") };
+      return { step: "lt_template", context, messages: await templateGalleryMessages("lettre", lang) };
     }
-    return { step: "lt_template", context, messages: await templateGalleryMessages("lettre") };
+    return { step: "lt_template", context, messages: await templateGalleryMessages("lettre", lang) };
   }
 
   if (step === "lt_job") {
@@ -2327,62 +2535,78 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
       const jobTitle = cap(lines[0], 120);
       const company = lines.length > 1 ? cap(lines[1], 120) : "";
       if (jobTitle === "") {
-        return { step: "lt_job", context, messages: [textMessage(LT_JOB_PROMPT)] };
+        return { step: "lt_job", context, messages: [textMessage(t(lang, "ltJob.prompt"))] };
       }
       context.letter = { ...context.letter, jobTitle, company };
-      return { step: "lt_offer", context, messages: [textMessage(LT_OFFER_PROMPT)] };
+      return { step: "lt_offer", context, messages: [textMessage(t(lang, "ltOffer.prompt"))] };
     }
-    return { step: "lt_job", context, messages: [textMessage(LT_JOB_PROMPT)] };
+    return { step: "lt_job", context, messages: [textMessage(t(lang, "ltJob.prompt"))] };
   }
 
   if (step === "lt_offer") {
     if (message.kind === "image" && message.imageBase64) {
       try {
-        const offer = await extractOfferText(message.imageBase64, message.imageMime ?? "image/jpeg");
+        const offer = await extractOfferText(message.imageBase64, message.imageMime ?? "image/jpeg", lang);
         context.letter = { ...context.letter, offer };
-        return { step: "lt_tone", context, messages: [ltToneList()] };
+        return { step: "lt_tone", context, messages: [ltToneList(lang)] };
       } catch (error) {
         console.error("[whatsapp/engine] extraction offre impossible :", error);
-        return { step: "lt_offer", context, messages: [textMessage("Je n'ai pas réussi à lire cette photo 😕 Retentez avec une image plus nette, collez le texte de l'offre, ou tapez « passer ».")] };
+        return { step: "lt_offer", context, messages: [textMessage(t(lang, "extract.offerError"))] };
       }
     }
-    if (flat === "passer") {
-      return { step: "lt_tone", context, messages: [ltToneList()] };
+    if (SKIP_KEYWORDS.has(flat)) {
+      return { step: "lt_tone", context, messages: [ltToneList(lang)] };
     }
     if (text !== "") {
       context.letter = { ...context.letter, offer: cap(text, 4000) };
-      return { step: "lt_tone", context, messages: [ltToneList()] };
+      return { step: "lt_tone", context, messages: [ltToneList(lang)] };
     }
-    return { step: "lt_offer", context, messages: [textMessage(LT_OFFER_PROMPT)] };
+    return { step: "lt_offer", context, messages: [textMessage(t(lang, "ltOffer.prompt"))] };
   }
 
   if (step === "lt_tone") {
     let tone: LetterTone | undefined;
-    if (action === BUTTONS.ltToneProfessionnel || flat.includes("professionnel")) tone = "professionnel";
-    else if (action === BUTTONS.ltToneEnthousiaste || flat.includes("enthousiaste")) tone = "enthousiaste";
+    if (action === BUTTONS.ltToneProfessionnel || flat.includes("professionnel") || flat.includes("professional") || flat.includes("profesional") || flat.includes("profissional") || flat.includes("professionale") || flat.includes("professionell")) tone = "professionnel";
+    else if (action === BUTTONS.ltToneEnthousiaste || flat.includes("enthousiaste") || flat.includes("enthusiastic") || flat.includes("entusiasta") || flat.includes("begeistert")) tone = "enthousiaste";
     else if (action === BUTTONS.ltToneDirect || flat.includes("direct")) tone = "direct";
     if (tone) {
       context.letter = { ...context.letter, tone };
-      return draftLetterStep(user, context);
+      return draftLetterStep(user, context, lang);
     }
-    return { step: "lt_tone", context, messages: [ltToneList()] };
+    return { step: "lt_tone", context, messages: [ltToneList(lang)] };
   }
 
   if (step === "lt_draft") {
-    if (action === BUTTONS.ltValidate || flat === "valider" || flat === "ok") {
+    if (
+      action === BUTTONS.ltValidate ||
+      flat === "valider" ||
+      flat === "ok" ||
+      flat === "validate" ||
+      flat === "approve" ||
+      flat === "validar" ||
+      flat === "confermare" ||
+      flat === "bestatigen"
+    ) {
       try {
-        const messages = await generateLetterAndPreview(user, context, settings);
+        const messages = await generateLetterAndPreview(user, context, settings, lang);
         return { step: "lt_pay", context, messages };
       } catch (error) {
-        console.error("[whatsapp/engine] génération lettre impossible :", error);
-        return { step: "welcome", context, messages: [textMessage("La génération de la lettre a échoué 🙏 Tapez « menu » pour réessayer dans un instant.")] };
+        console.error("[whatsapp/engine] generation lettre impossible :", error);
+        return { step: "welcome", context, messages: [textMessage(t(lang, "ltGen.err"))] };
       }
     }
-    if (action === BUTTONS.ltAdjustTone || flat.includes("ajuster")) {
-      return { step: "lt_tone", context, messages: [ltToneList()] };
+    if (action === BUTTONS.ltAdjustTone || flat.includes("ajuster") || flat.includes("adjust") || flat.includes("ajustar")) {
+      return { step: "lt_tone", context, messages: [ltToneList(lang)] };
     }
-    if (action === BUTTONS.ltRegenerate || flat.includes("regenerer")) {
-      return draftLetterStep(user, context);
+    if (
+      action === BUTTONS.ltRegenerate ||
+      flat.includes("regenerer") ||
+      flat.includes("regenerate") ||
+      flat.includes("redo") ||
+      flat.includes("regenerar") ||
+      flat.includes("rigenera")
+    ) {
+      return draftLetterStep(user, context, lang);
     }
     const draft = context.letter?.draft;
     if (draft) {
@@ -2390,19 +2614,19 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
         step: "lt_draft",
         context,
         messages: [
-          buttonsMessage(formatDraftMessage(draft, context.letter?.jobTitle ?? "", context.letter?.company ?? ""), [
-            { id: BUTTONS.ltValidate, label: "✅ Valider" },
-            { id: BUTTONS.ltAdjustTone, label: "✏️ Ajuster le ton" },
-            { id: BUTTONS.ltRegenerate, label: "🔄 Régénérer" },
+          buttonsMessage(formatDraftMessage(draft, context.letter?.jobTitle ?? "", context.letter?.company ?? "", lang), [
+            { id: BUTTONS.ltValidate, label: t(lang, "draft.btn.validate") },
+            { id: BUTTONS.ltAdjustTone, label: t(lang, "draft.btn.adjust") },
+            { id: BUTTONS.ltRegenerate, label: t(lang, "draft.btn.regenerate") },
           ]),
         ],
       };
     }
-    return draftLetterStep(user, context);
+    return draftLetterStep(user, context, lang);
   }
 
   if (step === "lt_pay") {
-    return handleDocPay(user, context, message, settings);
+    return handleDocPay(user, context, message, settings, lang);
   }
 
   // ---- Parcours demande d'emploi ----
@@ -2411,17 +2635,17 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
     const choice = resolveTemplateChoice("demande", message);
     if (choice !== undefined) {
       context.template = choice;
-      return { step: "de_template", context, messages: await templateConfirmMessages("demande", choice) };
+      return { step: "de_template", context, messages: await templateConfirmMessages("demande", choice, lang) };
     }
     // (2) Confirmation → poste/entreprise/destinataire.
     if ((action === BUTTONS.templateConfirm || isTemplateConfirmText(flat)) && context.template !== undefined) {
-      return { step: "de_job", context, messages: [textMessage(DE_JOB_PROMPT)] };
+      return { step: "de_job", context, messages: [textMessage(t(lang, "deJob.prompt"))] };
     }
     // (3) Changement explicite → galerie complète ; (4) sinon idem.
     if (action === BUTTONS.templateChange || isTemplateChangeText(flat)) {
-      return { step: "de_template", context, messages: await templateGalleryMessages("demande") };
+      return { step: "de_template", context, messages: await templateGalleryMessages("demande", lang) };
     }
-    return { step: "de_template", context, messages: await templateGalleryMessages("demande") };
+    return { step: "de_template", context, messages: await templateGalleryMessages("demande", lang) };
   }
 
   if (step === "de_job") {
@@ -2433,54 +2657,70 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
         .slice(0, 3);
       const position = cap(lines[0], 120);
       if (position === "") {
-        return { step: "de_job", context, messages: [textMessage(DE_JOB_PROMPT)] };
+        return { step: "de_job", context, messages: [textMessage(t(lang, "deJob.prompt"))] };
       }
       const company = lines.length > 1 ? cap(lines[1], 120) : "";
       const recipient = lines.length > 2 ? cap(lines[2], 120) : "";
       context.demande = { ...context.demande, position, company, recipient };
-      return { step: "de_points", context, messages: [textMessage(DE_POINTS_PROMPT)] };
+      return { step: "de_points", context, messages: [textMessage(t(lang, "dePoints.prompt"))] };
     }
-    return { step: "de_job", context, messages: [textMessage(DE_JOB_PROMPT)] };
+    return { step: "de_job", context, messages: [textMessage(t(lang, "deJob.prompt"))] };
   }
 
   if (step === "de_points") {
-    if (flat === "passer") {
-      return { step: "de_tone", context, messages: [deToneList()] };
+    if (SKIP_KEYWORDS.has(flat)) {
+      return { step: "de_tone", context, messages: [deToneList(lang)] };
     }
     if (text !== "") {
       context.demande = { ...context.demande, points: cap(text, 1500) };
-      return { step: "de_tone", context, messages: [deToneList()] };
+      return { step: "de_tone", context, messages: [deToneList(lang)] };
     }
-    return { step: "de_points", context, messages: [textMessage(DE_POINTS_PROMPT)] };
+    return { step: "de_points", context, messages: [textMessage(t(lang, "dePoints.prompt"))] };
   }
 
   if (step === "de_tone") {
     let tone: DemandeTone | undefined;
-    if (action === "de_tone_respectueux" || flat.includes("respectueux")) tone = "respectueux";
-    else if (action === "de_tone_enthousiaste" || flat.includes("motive") || flat.includes("enthousiaste")) tone = "enthousiaste";
+    if (action === "de_tone_respectueux" || flat.includes("respectueux") || flat.includes("respectful") || flat.includes("respetuoso") || flat.includes("respeitoso") || flat.includes("rispettoso") || flat.includes("respektvoll")) tone = "respectueux";
+    else if (action === "de_tone_enthousiaste" || flat.includes("motive") || flat.includes("enthousiaste") || flat.includes("motivated") || flat.includes("motivado") || flat.includes("motivato") || flat.includes("motiviert")) tone = "enthousiaste";
     else if (action === "de_tone_direct" || flat.includes("direct")) tone = "direct";
     if (tone !== undefined) {
       context.demande = { ...context.demande, tone };
-      return draftDemandeStep(user, context);
+      return draftDemandeStep(user, context, lang);
     }
-    return { step: "de_tone", context, messages: [deToneList()] };
+    return { step: "de_tone", context, messages: [deToneList(lang)] };
   }
 
   if (step === "de_draft") {
-    if (action === BUTTONS.deValidate || flat === "valider" || flat === "ok") {
+    if (
+      action === BUTTONS.deValidate ||
+      flat === "valider" ||
+      flat === "ok" ||
+      flat === "validate" ||
+      flat === "approve" ||
+      flat === "validar" ||
+      flat === "confermare" ||
+      flat === "bestatigen"
+    ) {
       try {
-        const messages = await generateDemandeAndPreview(user, context, settings);
+        const messages = await generateDemandeAndPreview(user, context, settings, lang);
         return { step: "de_pay", context, messages };
       } catch (error) {
-        console.error("[whatsapp/engine] génération demande impossible :", error);
-        return { step: "welcome", context, messages: [textMessage("La génération de la demande a échoué 🙏 Tapez « menu » pour réessayer dans un instant.")] };
+        console.error("[whatsapp/engine] generation demande impossible :", error);
+        return { step: "welcome", context, messages: [textMessage(t(lang, "deGen.err"))] };
       }
     }
-    if (action === BUTTONS.deAdjustTone || flat.includes("ajuster")) {
-      return { step: "de_tone", context, messages: [deToneList()] };
+    if (action === BUTTONS.deAdjustTone || flat.includes("ajuster") || flat.includes("adjust") || flat.includes("ajustar")) {
+      return { step: "de_tone", context, messages: [deToneList(lang)] };
     }
-    if (action === BUTTONS.deRegenerate || flat.includes("regenerer")) {
-      return draftDemandeStep(user, context);
+    if (
+      action === BUTTONS.deRegenerate ||
+      flat.includes("regenerer") ||
+      flat.includes("regenerate") ||
+      flat.includes("redo") ||
+      flat.includes("regenerar") ||
+      flat.includes("rigenera")
+    ) {
+      return draftDemandeStep(user, context, lang);
     }
     const draft = context.demande?.draft;
     if (draft) {
@@ -2488,31 +2728,31 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
         step: "de_draft",
         context,
         messages: [
-          buttonsMessage(formatDemandeDraftMessage(draft, context.demande?.position ?? "", context.demande?.company ?? ""), [
-            { id: BUTTONS.deValidate, label: "✅ Valider" },
-            { id: BUTTONS.deAdjustTone, label: "✏️ Ajuster le ton" },
-            { id: BUTTONS.deRegenerate, label: "🔄 Régénérer" },
+          buttonsMessage(formatDemandeDraftMessage(draft, context.demande?.position ?? "", context.demande?.company ?? "", lang), [
+            { id: BUTTONS.deValidate, label: t(lang, "draft.btn.validate") },
+            { id: BUTTONS.deAdjustTone, label: t(lang, "draft.btn.adjust") },
+            { id: BUTTONS.deRegenerate, label: t(lang, "draft.btn.regenerate") },
           ]),
         ],
       };
     }
-    return draftDemandeStep(user, context);
+    return draftDemandeStep(user, context, lang);
   }
 
   if (step === "de_pay") {
-    return handleDocPay(user, context, message, settings);
+    return handleDocPay(user, context, message, settings, lang);
   }
 
   // Étape inconnue (état corrompu) → retour accueil.
-  return { step: "welcome", context, messages: welcomeMessages(settings) };
+  return { step: "welcome", context, messages: welcomeMessages(settings, lang) };
 }
 
 /** Rédige (IA) le brouillon de demande d'emploi et renvoie l'étape de_draft. */
-async function draftDemandeStep(user: WUser, context: EngineContext): Promise<DispatchResult> {
+async function draftDemandeStep(user: WUser, context: EngineContext, lang: BotLang): Promise<DispatchResult> {
   const demande = context.demande ?? {};
   const position = demande.position ?? "";
   if (position === "") {
-    return { step: "de_job", context, messages: [textMessage(DE_JOB_PROMPT)] };
+    return { step: "de_job", context, messages: [textMessage(t(lang, "deJob.prompt"))] };
   }
 
   try {
@@ -2524,35 +2764,36 @@ async function draftDemandeStep(user: WUser, context: EngineContext): Promise<Di
       points: demande.points,
       applicantName: identity?.fullName ?? (user.name !== "" ? user.name : undefined),
       tone: demande.tone ?? "respectueux",
+      lang,
     });
     context.demande = { ...demande, draft };
     return {
       step: "de_draft",
       context,
       messages: [
-        buttonsMessage(formatDemandeDraftMessage(draft, position, demande.company ?? ""), [
-          { id: BUTTONS.deValidate, label: "✅ Valider" },
-          { id: BUTTONS.deAdjustTone, label: "✏️ Ajuster le ton" },
-          { id: BUTTONS.deRegenerate, label: "🔄 Régénérer" },
+        buttonsMessage(formatDemandeDraftMessage(draft, position, demande.company ?? "", lang), [
+          { id: BUTTONS.deValidate, label: t(lang, "draft.btn.validate") },
+          { id: BUTTONS.deAdjustTone, label: t(lang, "draft.btn.adjust") },
+          { id: BUTTONS.deRegenerate, label: t(lang, "draft.btn.regenerate") },
         ]),
       ],
     };
   } catch (error) {
-    console.error("[whatsapp/engine] rédaction demande impossible :", error);
+    console.error("[whatsapp/engine] redaction demande impossible :", error);
     return {
       step: "de_tone",
       context,
-      messages: [textMessage("La rédaction a échoué 🙏 Choisissez à nouveau le ton pour relancer, ou tapez « menu ».")],
+      messages: [textMessage(t(lang, "draft.err"))],
     };
   }
 }
 
 /** Rédige (IA) le brouillon de lettre et renvoie l'étape lt_draft. */
-async function draftLetterStep(user: WUser, context: EngineContext): Promise<DispatchResult> {
+async function draftLetterStep(user: WUser, context: EngineContext, lang: BotLang): Promise<DispatchResult> {
   const letter = context.letter ?? {};
   const jobTitle = letter.jobTitle ?? "";
   if (jobTitle === "") {
-    return { step: "lt_job", context, messages: [textMessage(LT_JOB_PROMPT)] };
+    return { step: "lt_job", context, messages: [textMessage(t(lang, "ltJob.prompt"))] };
   }
 
   try {
@@ -2568,25 +2809,26 @@ async function draftLetterStep(user: WUser, context: EngineContext): Promise<Dis
       applicantName: identity?.fullName ?? (user.name !== "" ? user.name : undefined),
       keySkills: keySkills !== "" ? keySkills : undefined,
       tone: letter.tone ?? "professionnel",
+      lang,
     });
     context.letter = { ...letter, draft };
     return {
       step: "lt_draft",
       context,
       messages: [
-        buttonsMessage(formatDraftMessage(draft, jobTitle, letter.company ?? ""), [
-          { id: BUTTONS.ltValidate, label: "✅ Valider" },
-          { id: BUTTONS.ltAdjustTone, label: "✏️ Ajuster le ton" },
-          { id: BUTTONS.ltRegenerate, label: "🔄 Régénérer" },
+        buttonsMessage(formatDraftMessage(draft, jobTitle, letter.company ?? "", lang), [
+          { id: BUTTONS.ltValidate, label: t(lang, "draft.btn.validate") },
+          { id: BUTTONS.ltAdjustTone, label: t(lang, "draft.btn.adjust") },
+          { id: BUTTONS.ltRegenerate, label: t(lang, "draft.btn.regenerate") },
         ]),
       ],
     };
   } catch (error) {
-    console.error("[whatsapp/engine] rédaction lettre impossible :", error);
+    console.error("[whatsapp/engine] redaction lettre impossible :", error);
     return {
       step: "lt_tone",
       context,
-      messages: [textMessage("La rédaction a échoué 🙏 Choisissez à nouveau le ton pour relancer, ou tapez « menu ».")],
+      messages: [textMessage(t(lang, "draft.err"))],
     };
   }
 }
@@ -2608,10 +2850,16 @@ export async function processIncomingMessage(
   const normalizedPhone = normalizePhone(phone);
   if (normalizedPhone.length < 8 || messageKey === "") return [];
 
+  // Langue de session (Task 24) : DEFAULT_LANG tant que l'état n'est pas lu,
+  // puis détection automatique sur CHAQUE message (texte ou vocal transcrit).
+  let lang: BotLang = DEFAULT_LANG;
+  let langSwitched = false;
+
   // Rate-limit par numéro (60 msg/min) — réponse polie sans crash.
+  // Retour précoce AVANT lecture de l'état : détection locale uniquement.
   const limit = consumeRateLimit(`wa:${normalizedPhone}`, RATE_LIMIT_PER_MINUTE, 60_000);
   if (!limit.allowed) {
-    return [textMessage("Vous envoyez des messages très rapidement 😅 Laissez-moi quelques secondes et réessayez.")];
+    return [textMessage(t(resolveSessionLang(message.text ?? "", DEFAULT_LANG).lang, "common.err.rateLimit"))];
   }
 
   let user: WUser | null = null;
@@ -2649,11 +2897,14 @@ export async function processIncomingMessage(
           .join("\n");
         effectiveMessage = { kind: "text", text: combined.slice(0, 4000) };
         console.info(
-          `[whatsapp/engine] vocal transcrit via ${transcription.provider} en ${transcription.durationMs} ms (${transcription.text.length} caractères).`,
+          `[whatsapp/engine] vocal transcrit via ${transcription.provider} en ${transcription.durationMs} ms (${transcription.text.length} caracteres).`,
         );
       } catch (error) {
         console.error("[whatsapp/engine] transcription vocale impossible :", error);
-        return [textMessage(VOICE_TRANSCRIPTION_FAILURE_MESSAGE)];
+        // Retour précoce AVANT lecture de l'état : la langue de session
+        // n'est pas encore résolue — repli français (garantie du cahier
+        // des charges Task 24-B : jamais d'exception, message poli).
+        return [textMessage(t(lang, "voice.failure"))];
       }
     }
 
@@ -2664,6 +2915,22 @@ export async function processIncomingMessage(
       });
     }
 
+    // Langue de session (Task 24) : normalisée depuis l'état persisté, puis
+    // détection automatique sur le message EFFECTIF (texte ou transcription
+    // du vocal — les vocaux dictent la langue via leur transcription).
+    // Anti-clignotement intégré à resolveSessionLang (« ok », « 1 » ne
+    // basculent jamais). Une bascule réelle est confirmée à l'utilisateur.
+    lang = normalizeBotLang(state.lang);
+    const resolved = resolveSessionLang(effectiveMessage.text ?? "", lang);
+    if (resolved.switched) {
+      lang = resolved.lang;
+      langSwitched = true;
+      console.info(`[whatsapp/engine] langue de session : ${lang}`);
+    }
+    // Langues étendues (es/pt/it/de/ar) : chargement borné (cache base →
+    // batch LLM 12 s max) — au-delà, repli français pour CE message.
+    await ensureBotLangReadyBounded(lang);
+
     const result = await dispatch({
       user,
       context: readContext(state.context),
@@ -2671,11 +2938,17 @@ export async function processIncomingMessage(
       message: effectiveMessage,
       settings: await getWhatsAppSettings(),
       voiceTranscript,
+      lang,
+      langSwitched,
     });
 
-    // Écho de transcription en tête des réponses du bot.
+    // Écho de transcription en tête des réponses du bot, puis notice de
+    // bascule de langue le cas échéant (ordre final : notice, écho, réponses).
     if (voiceTranscript !== undefined && voiceTranscript.length > 0) {
-      result.messages.unshift(voiceEchoMessage(voiceTranscript));
+      result.messages.unshift(voiceEchoMessage(voiceTranscript, lang));
+    }
+    if (langSwitched) {
+      result.messages.unshift(textMessage(t(lang, "lang.switched", { lang: langSelf(lang) })));
     }
 
     if (result.messages.length > 0) {
@@ -2694,8 +2967,17 @@ export async function processIncomingMessage(
     } else {
       await db.wConversationState.upsert({
         where: { userId: user.id },
-        create: { userId: user.id, step: result.step, context: capContext(result.context) as unknown as Prisma.InputJsonValue },
-        update: { step: result.step, context: capContext(result.context) as unknown as Prisma.InputJsonValue },
+        create: {
+          userId: user.id,
+          step: result.step,
+          context: capContext(result.context) as unknown as Prisma.InputJsonValue,
+          lang,
+        },
+        update: {
+          step: result.step,
+          context: capContext(result.context) as unknown as Prisma.InputJsonValue,
+          lang,
+        },
       });
     }
 
@@ -2706,13 +2988,13 @@ export async function processIncomingMessage(
       if (user) {
         await db.wConversationState.upsert({
           where: { userId: user.id },
-          create: { userId: user.id, step: "welcome", context: {} as Prisma.InputJsonValue },
-          update: { step: "welcome", context: {} as Prisma.InputJsonValue },
+          create: { userId: user.id, step: "welcome", context: {} as Prisma.InputJsonValue, lang },
+          update: { step: "welcome", context: {} as Prisma.InputJsonValue, lang },
         });
       }
     } catch {
       // best effort : le webhook ne doit jamais crasher.
     }
-    return [textMessage("Oups, une erreur est survenue de mon côté 🙏 Réessayez dans un instant — en attendant, tapez « menu » pour recommencer.")];
+    return [textMessage(t(lang, "common.err.generic"))];
   }
 }

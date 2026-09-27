@@ -64,6 +64,7 @@ import {
   WHITE,
   wrapLines,
 } from "../pdf";
+import { pdfLabel } from "./labels";
 import { drawCircularPhoto, drawRoundedPhoto } from "./photo";
 
 // ------------------------------------------------------------
@@ -286,6 +287,7 @@ export function renderMinimaliste(doc: PDFDocument, fonts: EmbeddedFonts, raw: C
 
   // Titres de section en capitales espacées + filet fin.
   const sectionTitle = (label: string): void => {
+    label = pdfLabel(label);
     w.ensure(32);
     w.drawLines([fitOneLine(spacedCaps(label), fonts.sansBold, 9, width)], x, width, {
       font: fonts.sansBold,
@@ -401,6 +403,7 @@ export function renderExecutif(doc: PDFDocument, fonts: EmbeddedFonts, raw: CvDa
 
   // Titres charbon précédés d'un petit carré or.
   const sectionTitle = (label: string): void => {
+    label = pdfLabel(label);
     w.ensure(30);
     const baseline = A4_HEIGHT - w.y - 10.5;
     w.page.drawText(fitOneLine(label.toUpperCase(), fonts.sansBold, 10.5, width - 10), {
@@ -544,6 +547,7 @@ export function renderTechnique(doc: PDFDocument, fonts: EmbeddedFonts, raw: CvD
   // Sections numérotées en monospace sarcelle ("01 — PROFIL").
   let sectionNumber = 0;
   const sectionTitle = (label: string): void => {
+    label = pdfLabel(label);
     sectionNumber += 1;
     w.ensure(32);
     const num = String(sectionNumber).padStart(2, "0");
@@ -683,6 +687,7 @@ export function renderCommercial(doc: PDFDocument, fonts: EmbeddedFonts, raw: Cv
   w.advance(12);
 
   const sectionTitle = (label: string): void => {
+    label = pdfLabel(label);
     w.ensure(30);
     w.drawLines([fitOneLine(label.toUpperCase(), fonts.sansBold, 11, width)], x, width, {
       font: fonts.sansBold,
@@ -794,6 +799,7 @@ export function renderCommercial(doc: PDFDocument, fonts: EmbeddedFonts, raw: Cv
 
 /** Titre de section CENTRÉ avec filet bordeaux court — style Élégant. */
 function drawCenteredSectionTitle(w: FlowWriter, title: string, x: number, width: number, accent: ReturnType<typeof hex>): void {
+  title = pdfLabel(title);
   w.ensure(34);
   w.drawLines([sanitizeText(title).toUpperCase()], x, width, {
     font: w.fonts.sansBold,
@@ -1137,6 +1143,7 @@ export function renderCompact(doc: PDFDocument, fonts: EmbeddedFonts, raw: CvDat
   const sWidth = sidebar.contentWidth;
 
   const sbTitle = (label: string): void => {
+    label = pdfLabel(label);
     sidebar.ensure(26);
     sidebar.drawLines([fitOneLine(label.toUpperCase(), fonts.sansBold, 8.5, sWidth)], sx, sWidth, {
       font: fonts.sansBold,
@@ -1200,6 +1207,7 @@ export function renderCompact(doc: PDFDocument, fonts: EmbeddedFonts, raw: CvDat
   const mWidth = main.contentWidth;
 
   const mTitle = (label: string): void => {
+    label = pdfLabel(label);
     main.ensure(26);
     main.drawLines([fitOneLine(label.toUpperCase(), fonts.sansBold, 9.5, mWidth)], mx, mWidth, {
       font: fonts.sansBold,
@@ -1335,6 +1343,7 @@ export function renderPremium(doc: PDFDocument, fonts: EmbeddedFonts, raw: CvDat
 
   // Titres vert forêt + double filet or (long fin + court épais).
   const sectionTitle = (label: string): void => {
+    label = pdfLabel(label);
     w.ensure(34);
     w.drawLines([fitOneLine(label.toUpperCase(), fonts.serifBold, 11.5, width)], x, width, {
       font: fonts.serifBold,
@@ -1472,6 +1481,7 @@ export function renderAcademique(doc: PDFDocument, fonts: EmbeddedFonts, raw: Cv
   // Sections numérotées, ordre académique (formations d'abord).
   let sectionNumber = 0;
   const sectionTitle = (label: string): void => {
+    label = pdfLabel(label);
     sectionNumber += 1;
     w.ensure(30);
     w.drawLines([fitOneLine(`${sectionNumber}. ${label}`, fonts.serifBold, 12, width)], x, width, {
@@ -1709,6 +1719,7 @@ export function renderHarmonie(doc: PDFDocument, fonts: EmbeddedFonts, raw: CvDa
 
   // Titre de section commun : capitales + trait sauge arrondi.
   const sectionTitle = (flow: FlowWriter, label: string, x: number, width: number): void => {
+    label = pdfLabel(label);
     flow.ensure(28);
     flow.drawLines([fitOneLine(label.toUpperCase(), fonts.sansBold, 9.5, width)], x, width, {
       font: fonts.sansBold,
@@ -1899,7 +1910,7 @@ export function renderVisionnaire(doc: PDFDocument, fonts: EmbeddedFonts, raw: C
   // Compétences en pilules contour arrondi (rangées qui se replient).
   if (data.skills.length > 0) {
     w.ensure(30);
-    w.drawLines(["COMPÉTENCES CLÉS"], x, width, { font: fonts.sansBold, size: 10.5, color: EMERALD_DEEP_V, lineHeight: 14 });
+    w.drawLines([pdfLabel("COMPÉTENCES CLÉS")], x, width, { font: fonts.sansBold, size: 10.5, color: EMERALD_DEEP_V, lineHeight: 14 });
     drawRoundedRule(w.page, x, A4_HEIGHT - w.y - 2.5, 30, 2.2, EMERALD_VIF);
     w.advance(15);
     const pills = data.skills.slice(0, 12).map((skill) => skill.name).filter((name) => name !== "");
@@ -1929,6 +1940,7 @@ export function renderVisionnaire(doc: PDFDocument, fonts: EmbeddedFonts, raw: C
   }
 
   const sectionTitle = (label: string): void => {
+    label = pdfLabel(label);
     w.ensure(30);
     w.drawLines([fitOneLine(label.toUpperCase(), fonts.sansBold, 10.5, width)], x, width, {
       font: fonts.sansBold,
@@ -2061,6 +2073,7 @@ export function renderDiplomatique(doc: PDFDocument, fonts: EmbeddedFonts, raw: 
   const romans = ["I.", "II.", "III.", "IV.", "V.", "VI."];
   let sectionIndex = 0;
   const sectionTitle = (label: string): void => {
+    label = pdfLabel(label);
     const numeral = romans[sectionIndex] ?? "";
     sectionIndex += 1;
     w.ensure(30);
@@ -2179,6 +2192,7 @@ export function renderAudacieux(doc: PDFDocument, fonts: EmbeddedFonts, raw: CvD
   );
 
   const sidebarTitle = (label: string): void => {
+    label = pdfLabel(label);
     sidebar.ensure(26);
     sidebar.drawLines([fitOneLine(label.toUpperCase(), fonts.sansBold, 8.5, sWidth)], sx, sWidth, {
       font: fonts.sansBold,
@@ -2235,6 +2249,7 @@ export function renderAudacieux(doc: PDFDocument, fonts: EmbeddedFonts, raw: CvD
   const mWidth = main.contentWidth;
 
   const sectionTitle = (label: string): void => {
+    label = pdfLabel(label);
     main.ensure(32);
     main.drawLines([fitOneLine(label.toUpperCase(), fonts.sansBold, 11, mWidth)], mx, mWidth, {
       font: fonts.sansBold,
@@ -2361,9 +2376,9 @@ export function renderMetrique(doc: PDFDocument, fonts: EmbeddedFonts, raw: CvDa
   const kpiW = (A4_WIDTH - MARGIN * 2 - kpiGap * 2) / 3;
   const kpiTop = HEADER_H + 8;
   const kpis: Array<{ value: string; label: string }> = [
-    { value: String(yearsOfExperience(data.experiences)), label: "ANNÉES D'EXPÉRIENCE" },
-    { value: String(data.experiences.length), label: "MISSIONS MENÉES" },
-    { value: String(data.skills.length), label: "COMPÉTENCES" },
+    { value: String(yearsOfExperience(data.experiences)), label: pdfLabel("ANNÉES D'EXPÉRIENCE") },
+    { value: String(data.experiences.length), label: pdfLabel("MISSIONS MENÉES") },
+    { value: String(data.skills.length), label: pdfLabel("COMPÉTENCES") },
   ];
   kpis.forEach((kpi, index) => {
     const kx = MARGIN + index * (kpiW + kpiGap);
@@ -2386,6 +2401,7 @@ export function renderMetrique(doc: PDFDocument, fonts: EmbeddedFonts, raw: CvDa
   const rightW = A4_WIDTH - MARGIN * 2 - GAP - leftW;
 
   const colTitle = (flow: FlowWriter, label: string, x: number, width: number): void => {
+    label = pdfLabel(label);
     flow.ensure(26);
     flow.drawLines([fitOneLine(label.toUpperCase(), fonts.sansBold, 9, width)], x, width, {
       font: fonts.sansBold,
@@ -2571,6 +2587,7 @@ export function renderLumiere(doc: PDFDocument, fonts: EmbeddedFonts, raw: CvDat
 
   // Sections : capitales espacées dorées + ESPACES généreux (aucun filet).
   const sectionTitle = (label: string): void => {
+    label = pdfLabel(label);
     w.ensure(44);
     w.drawLines([fitOneLine(spacedCaps(label), fonts.sansBold, 8.5, width)], x, width, {
       font: fonts.sansBold,
@@ -2753,6 +2770,7 @@ export function renderEnergique(doc: PDFDocument, fonts: EmbeddedFonts, raw: CvD
   const rightW = A4_WIDTH - MARGIN * 2 - GAP - leftW;
 
   const colTitle = (flow: FlowWriter, label: string, x: number, width: number): void => {
+    label = pdfLabel(label);
     flow.ensure(26);
     flow.drawLines([fitOneLine(label.toUpperCase(), fonts.sansBold, 9, width)], x, width, {
       font: fonts.sansBold,
@@ -2964,6 +2982,7 @@ export function renderRaffine(doc: PDFDocument, fonts: EmbeddedFonts, raw: CvDat
   // Titres : petites caps + numéro discret doré, centrés.
   let sectionNumber = 0;
   const sectionTitle = (label: string): void => {
+    label = pdfLabel(label);
     sectionNumber += 1;
     w.ensure(30);
     const num = String(sectionNumber).padStart(2, "0");
@@ -3101,6 +3120,7 @@ class BoxedFlow {
   }
 
   boxTitle(label: string): void {
+    label = pdfLabel(label);
     this.ensure(22);
     this.drawLines([fitOneLine(label.toUpperCase(), this.fonts.sansBold, 8.5, this.width - 20)], this.x + 10, this.width - 20, {
       font: this.fonts.sansBold,
@@ -3289,7 +3309,7 @@ export function renderStructure(doc: PDFDocument, fonts: EmbeddedFonts, raw: CvD
     const cartY = 26;
     const cartH = 26;
     page.drawRectangle({ x: MARGIN, y: cartY, width: A4_WIDTH - MARGIN * 2, height: cartH, borderColor: GRAPHITE, borderWidth: 0.8 });
-    page.drawText("COORDONNÉES", { x: MARGIN + 10, y: cartY + 10, size: 7, font: fonts.sansBold, color: GRAPHITE });
+    page.drawText(pdfLabel("COORDONNÉES"), { x: MARGIN + 10, y: cartY + 10, size: 7, font: fonts.sansBold, color: GRAPHITE });
     if (contact.length > 0) {
       const text = fitOneLine(contact.join("   ·   "), fonts.sans, 7.5, A4_WIDTH - MARGIN * 2 - 130);
       const tw = fonts.sans.widthOfTextAtSize(text, 7.5);
@@ -3361,6 +3381,7 @@ export function renderNarratif(doc: PDFDocument, fonts: EmbeddedFonts, raw: CvDa
   };
 
   const actTitle = (numeral: string, label: string): void => {
+    label = pdfLabel(label);
     w.ensure(30);
     w.drawLines([fitOneLine(`${numeral}. ${label}`, fonts.serifBold, 13, width)], x, width, {
       font: fonts.serifBold,
@@ -3439,12 +3460,12 @@ export function renderNarratif(doc: PDFDocument, fonts: EmbeddedFonts, raw: CvDa
   // ---- Acte III : Ambition (objectif + atouts + disponibilité).
   actTitle("III", "Ambition");
   const ambitionRows: Array<[string, string]> = [
-    ["Objectif", data.jobTitle !== "" ? data.jobTitle : "Mettre mon expérience au service d'une équipe exigeante"],
+    [pdfLabel("Objectif"), data.jobTitle !== "" ? data.jobTitle : pdfLabel("Mettre mon expérience au service d'une équipe exigeante")],
   ];
   if (data.skills.length > 0) {
-    ambitionRows.push(["Atouts", data.skills.slice(0, 3).map((skill) => skill.name).join("  ·  ")]);
+    ambitionRows.push([pdfLabel("Atouts"), data.skills.slice(0, 3).map((skill) => skill.name).join("  ·  ")]);
   }
-  ambitionRows.push(["Disponibilité", "À convenir"]);
+  ambitionRows.push([pdfLabel("Disponibilité"), pdfLabel("À convenir")]);
   for (const [label, value] of ambitionRows) {
     const valueLines = wrapLines(value, fonts.serif, 10, width - 92);
     w.ensure(15);
@@ -3540,6 +3561,7 @@ export function renderSouverain(doc: PDFDocument, fonts: EmbeddedFonts, raw: CvD
 
   // Sections prestige : capitales + filet fin doré discret + segment court.
   const sectionTitle = (label: string): void => {
+    label = pdfLabel(label);
     w.ensure(32);
     w.drawLines([fitOneLine(label.toUpperCase(), fonts.sansBold, 10.5, width)], x, width, {
       font: fonts.sansBold,
@@ -3663,6 +3685,7 @@ export function renderNomade(doc: PDFDocument, fonts: EmbeddedFonts, raw: CvData
   const width = w.contentWidth;
 
   const sectionTitle = (label: string): void => {
+    label = pdfLabel(label);
     w.ensure(28);
     w.drawLines([fitOneLine(label.toUpperCase(), fonts.sansBold, 9.5, width)], x, width, {
       font: fonts.sansBold,

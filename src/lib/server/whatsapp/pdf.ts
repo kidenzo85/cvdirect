@@ -13,6 +13,7 @@ import fontkit from "@pdf-lib/fontkit";
 import { PDFDocument, PDFFont, PDFPage, rgb, type PDFImage, type RGB } from "pdf-lib";
 import type { CvData, Education, Experience, LanguageItem, LetterData, SkillItem } from "@/lib/types";
 import { drawCircularPhoto, embedProfilePhoto } from "./pdf/photo";
+import { pdfLabel } from "./pdf/labels";
 
 /**
  * Templates PDF du canal WhatsApp (≠ templates du frontend web).
@@ -355,6 +356,7 @@ export interface SectionStyle {
 
 /** Titre de section majuscule + filet coloré. */
 export function drawSectionTitle(w: FlowWriter, title: string, x: number, width: number, style: SectionStyle): void {
+  title = pdfLabel(title);
   w.ensure(34);
   w.drawLines([sanitizeText(title).toUpperCase()], x, width, {
     font: style.boldFont,
@@ -792,6 +794,7 @@ export function renderCreatif(doc: PDFDocument, fonts: EmbeddedFonts, raw: CvDat
   const sWidth = SIDEBAR_W - 44;
 
   const sidebarTitle = (title: string): void => {
+    title = pdfLabel(title);
     sidebar.ensure(30);
     sidebar.drawLines([sanitizeText(title).toUpperCase()], sx, sWidth, {
       font: fonts.sansBold,
@@ -1013,8 +1016,8 @@ export function renderLetter(doc: PDFDocument, fonts: EmbeddedFonts, raw: Letter
   w.advance(22);
 
   // Objet souligné
-  const subject = data.subject !== "" ? data.subject : data.jobTitle !== "" ? `Candidature au poste de ${data.jobTitle}` : "Candidature";
-  const subjectLines = wrapLines(`Objet : ${subject}`, fonts.serifBold, 11.5, width);
+  const subject = data.subject !== "" ? data.subject : data.jobTitle !== "" ? `Candidature au poste de ${data.jobTitle}` : pdfLabel("Candidature");
+  const subjectLines = wrapLines(`${pdfLabel("Objet : ")}${subject}`, fonts.serifBold, 11.5, width);
   for (const line of subjectLines) {
     w.ensure(18);
     const baseline = A4_HEIGHT - w.y - 11.5;
@@ -1027,7 +1030,7 @@ export function renderLetter(doc: PDFDocument, fonts: EmbeddedFonts, raw: Letter
   w.advance(18);
 
   // Salutation
-  const salutation = data.salutation !== "" ? data.salutation : "Madame, Monsieur,";
+  const salutation = data.salutation !== "" ? data.salutation : pdfLabel("Madame, Monsieur,");
   w.drawLines([salutation], x, width, { font: fonts.serif, size: 11, color: INK, lineHeight: 17 });
   w.advance(8);
 
