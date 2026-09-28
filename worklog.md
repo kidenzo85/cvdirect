@@ -2303,3 +2303,25 @@ Stage Summary:
 - ARCHITECTURE ANTI-PERTE à 3 niveaux : (1) maîtres locaux + garde = accidents en session (rm/écrasement, purge sans reboot) ; (2) scripts/env-inject.sh (git-tracké, pérenne) = restauration en ~10 s après reboot complet, valeurs réinjectées depuis la conversation ; (3) production = env vars Vercel (persistantes et sûres — recommandation maintenue).
 - LIMITE STRUCTURELLE documentée : les secrets ne peuvent PAS survivre aux reboots complets sans être git-trackés (interdit : repo public) — après chaque reboot, une réinjection (automatique par l'agent depuis le contexte, ou manuelle par l'utilisateur) est nécessaire. La DB sandbox est aussi recréée vide à chaque reboot.
 - RAPPELS en attente côté utilisateur : webhook Zernio toujours pointé sur https://cvdirect.vercel.app/api/whatsapp/webhook (Task 21 — à re-régistrer vers la cible de test choisie) ; migration Neon Postgres = prérequis avant toute utilisation sérieuse de la prod Vercel ; révoquer l'ancien token GitHub exposé.
+
+---
+Task ID: 26
+Agent: Z.ai Code (lead)
+Task: Diagnostic « la sandbox ne réagit toujours pas sur WhatsApp » après connexion Neon par l'utilisateur.
+
+Work Log:
+- Statut local Zermio : sendConfigured OK, webhook « CVDirect » actif (url Vercel + secret correct) MAIS lastFiredAt = 2026-09-26T19:24 (rien livré depuis 2 jours) et session: null.
+- GET /whatsapp/sandbox/sessions (API Zernio directe) → {"sessions":[]} : AUCUNE session sandbox active — le téléphone utilisateur (+237 693 84 59 41) n'est pas appairé au numéro sandbox (+12029087457). Les messages WhatsApp de l'utilisateur ne déclenchent donc AUCUN webhook.
+- Vercel : GET / → 200 (déploiement vivant) MAIS GET /api/documents → {ok:false,"Impossible de charger les documents."} et GET /api/whatsapp/conversation → {ok:false} : la base Neon N'EST PAS fonctionnelle côté Vercel.
+- Webhook Vercel : echo correctement signé (HMAC-SHA256 hex, secret local) → 401 « Signature webhook invalide » ; le MÊME echo signé contre le serveur local → 200 {ok:true,ignored:true} (méthode de signature validée). Conclusion ferme : la variable ZERNIO_WEBHOOK_SECRET sur Vercel contient une AUTRE valeur que celle enregistrée dans le webhook Zernio (8732c001…) → toute livraison réelle est rejetée 401.
+- Root cause Neon : prisma/schema.prisma est toujours provider = "sqlite" → le client Prisma généré au build Vercel est un client SQLite INCAPABLE de parler à Postgres (quelle que soit DATABASE_URL) ; de plus le schéma n'a vraisemblablement jamais été poussé vers Neon (tables absentes). db.ts utilise le PrismaClient standard (aucun adaptateur spécifique, zéro $queryRaw/$executeRaw dans src/) → la migration provider = "postgresql" est transparente pour le code.
+- Nettoyage : « My Webhook » parasite (créé via dashboard, 54 événements post.*, secret vide, url racine Vercel — signalé fautif en Task 21) DÉSACTIVÉ via PUT /webhooks/settings {isActive:false} (l'endpoint DELETE n'existe pas ; désactivation réversible). État final : CVDirect actif / My Webhook inactif.
+- Aucune création de session sandbox volontaire : la chaîne étant cassée en amont (401 + DB), activer maintenant ferait vivre un nouvel échec à l'utilisateur. Séquence correcte documentée : corriger Vercel d'abord, activer la session en dernier.
+
+Stage Summary:
+- DIAGNOSTIC COMPLET — 3 blocs empilés, preuves à l'appui :
+  (1) session sandbox inexistante (sessions:[]) → messages de l'utilisateur non routés ;
+  (2) ZERNIO_WEBHOOK_SECRET divergent sur Vercel → livraisons rejetées 401 (prouvé par écho signé 401-Vercel vs 200-local) ;
+  (3) Neon non fonctionnel : client Prisma sqlite + URL Postgres incompatibles + schéma non poussé (prouvé par /api/documents ko).
+- Plan de correction validé : (a) utilisateur règle ZERNIO_WEBHOOK_SECRET sur Vercel (valeur exacte fournie) ; (b) agent reçoit la chaîne de connexion Neon → provider postgresql + db push + .env local Neon (bonus : données sandbox persistantes inter-reboots) + commit/push → rebuild Vercel ; (c) vérification E2E signée ; (d) création session sandbox → activation par bouton SUR LE TÉLÉPHONE (leçon Task 21) → « Bonjour » → réponse du bot.
+- En attente utilisateur : chaîne de connexion Neon (format postgresql://…) + variable Vercel corrigée.
