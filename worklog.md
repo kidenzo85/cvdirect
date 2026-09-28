@@ -2423,3 +2423,21 @@ Stage Summary:
 - Information la plus décisive restante : les COCHES du message « start » côté téléphone (à compléter par l'utilisateur avant envoi — 1 vs 2 coches discriminate Meta vs intake Zernio).
 - Contournement de plus en plus crédible : numéro virtuel dédié payant (bypass total de l'activation reply-gated — question de confirmation posée au support dans la contre-réponse) ; l'intégration CVDirect est déjà prête pour ce mode (botLinkProductionReady automatique).
 - Prochaine action utilisateur possible : test avec un numéro non camerounais (parent/ami à l'étranger) pour isoler définitivement la variable pays.
+
+---
+Task ID: 31
+Agent: Z.ai Code (lead)
+Task: Analyse de la 2e réponse du support Zernio (grep platform-wide zéro +237 inbound, gate sandbox-only confirmée, caveat WABA dédiée vs routage Meta général) + contrainte utilisateur « personne à l'étranger » → contre-réponse EN n°2 + stratégie de dé-risking Go/No-Go.
+
+Work Log:
+- CONTENU DE LA RÉPONSE SUPPORT : (1) grep effectué → ZÉRO ligne inbound de TOUT sender +237 sur 7 jours, plateforme entière (même « unmatched ») — la lecture régionale est confirmée par leurs propres données ; (2) Q2 (autres signalements Afrique) escaladée à leur équipe — pas de rapport cross-client depuis son siège ; (3) Q3 confirmée dans leur code : la gate reply-gated est une protection anti-abus SANDBOX uniquement — sur un numéro connecté, tout inbound déclenche message.received directement, sans étape de session.
+- CAVEAT MAJEUR (redéfinit la décision d'achat) : un numéro dédié vit dans la WABA PROPRE du client (≠ WABA sandbox partagée) → si Meta ne route pas le +237 inbound GLOBALEMENT (et pas seulement vers la sandbox), les utilisateurs finaux camerounais de CVDirect heurteront le même mur en production — le support cite explicitement CVDirect et recommande de dé-risker ce point AVANT d'acheter.
+- CONTRAINTE UTILISATEUR : personne à l'étranger pour le test « collègue ». ANALYSE : ce test est devenu REDONDANT — 11+ sessions étrangères OK sur le même compte sandbox + zéro +237 plateforme-wide → le compte/téléphones de l'utilisateur ne sont pas la variable ; le test décisif est exécutable SEUL : réserver le numéro dédié le moins cher → connecter → envoyer depuis ses deux propres +237 → message.received ? Coût = prix du numéro le moins cher pour une certitude Go/No-Go production.
+- LIVRABLE : download/support-zernio-reply-2.md — réponse EN prête à envoyer (aucun placeholder) : remerciement + valeur du grep platform-wide ; personne à l'étranger + argument de redondance ; (1) PROXY le plus rapide = existe-t-il UN client Zernio sur numéro dédié recevant du +237 ou d'un pays d'Afrique centrale/ouest ; (2) annonce du test autonome + questions flux/coût/annulation du numéro virtuel le moins cher ; attente de l'escalade + question chemin de résolution Meta (case support Meta côté Zernio, timeline). Le fichier inclut aussi l'arbre de décision et l'option bonus « numéro virtuel étranger » (avec caveat honnête : WhatsApp rejette souvent les VOIP, et ce test ne validerait que le chemin sandbox déjà exonoré).
+- Worklog + commit + push (download/ git-tracké).
+
+Stage Summary:
+- La boucle support n°2 est close : zéro +237 inbound confirmé PLATEFORME-WIDE + bypass de la gate par numéro dédié confirmé mécaniquement, avec un caveat honnête qui reformule la vraie question d'achat : « le routage Meta +237 est-il cassé GLOBALEMENT ou seulement vers la WABA sandbox partagée ? ».
+- Réponse EN n°2 prête à copier-coller (download/support-zernio-reply-2.md) — deux accélérateurs de décision : proxy client +237 existant (preuve gratuite) et flux/coût/annulation du numéro le moins cher (test Go/No-Go autonome).
+- Recommandation centrale : le test décisif ne nécessite PERSONNE à l'étranger — l'utilisateur l'exécute seul avec ses propres téléphones ; en cas de NO-GO, repli démo = simulateur web CVDirect déjà construit, en attendant l'escalade Zernio ↔ Meta.
+- En attente : réponse support (proxy + prix) ; sessions sandbox pending expirant le 29/09 (aucune action — même bug pipeline en amont).
