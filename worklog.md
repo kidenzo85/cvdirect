@@ -2347,3 +2347,37 @@ Stage Summary:
 - Lien bot wa.me : visible dans l'onglet Bot WhatsApp (copier/ouvrir + guide) — il deviendra « libre d'accès pour tous » dès qu'un numéro de production sera connecté chez Zernio (botLinkProductionReady).
 - Réponse produit consignée : sandbox = appairage manuel par testeur (contrainte Meta/Zernio dev) ; production = 100 % automatique (tout utilisateur qui écrit au numéro déclenche le bot, aucune approbation) ; le lien de partage = wa.me/<numéro>?text=Bonjour.
 - En attente utilisateur : activer la session (répondre « start » au message sandbox DEPUIS LE TÉLÉPHONE) puis tester « Bonjour » ; à terme : connecter un vrai numéro WhatsApp Business chez Zernio pour la production grand public ; MYCOOLPAY_API_KEY encore vide (paiements en simulation) ; révoquer l'ancien token GitHub.
+
+---
+Task ID: 28
+Agent: Z.ai Code (lead)
+Task: « Tout reste muet après start + Bonjour » — configurer des logs stratégiques pour identifier clairement le goulot de la chaîne WhatsApp.
+
+Work Log:
+- DIAGNOSTIC PRÉALABLE (avant même d'écrire du code) — 3 constats décisifs tirés des API Zernio :
+  (1) session sandbox TOUJOURS « pending », activatedAt:null — la réponse « start » de l'utilisateur N'EST JAMAIS PARVENUE à Zernio (la spec OpenAPI de /whatsapp/sandbox/sessions dit : « The session activates when the phone owner replies to that WhatsApp message: the reply itself is proof of ownership » — N'IMPORTE quelle réponse active) ;
+  (2) inbox Zernio VIDE (GET /inbox/conversations → data:[]) : aucun message du téléphone +237693845941 n'a jamais atteint Zernio ;
+  (3) journaux de livraison Zernio (GET /webhooks/logs — endpoint découvert dans la spec) : 0 livraison message.received JAMAIS, seuls des webhook.test (le dernier en 200) → le pipe Zernio → Vercel est SAIN, le goulot est EN AMONT : téléphone → Meta → Zernio.
+- Test pipe en direct : POST /webhooks/test déclenché → livraison success 200 avec notre corps de réponse → preuve définitive que Zernio → Vercel fonctionne.
+- OBSERVABILITÉ LIVRÉE (le cœur de la demande) :
+  * Modèle WEventLog (Prisma/Neon, additif) : kind (webhook|send|sandbox), origin (local|vercel — auto via process.env.VERCEL), stage (1-receive|2-signature|3-parse|4-engine|5-send|lifecycle), status, event, phone, messageKey, httpStatus, durationMs, detail sanctifié ≤240 car (jamais de secret/corps brut), index createdAt + (kind,createdAt).
+  * src/lib/server/whatsapp/event-log.ts : logWEvent ne lève JAMAIS (double sortie INSERT Neon + console préfixée [wa-chain <maillon>]) + previewText.
+  * Webhook route instrumenté à CHAQUE décision : 1-receive (avant toute validation — distingue « rien n'arrive » de « rejeté »), 2-signature (échec 401 ET succès, secret manquant 403, corps 413), 3-parse (Zernio reconnu avec aperçu du texte / non conforme / événement non conversationnel), 4-engine (durée + nb réponses, doublon idempotent distingué), 5-send (envois tentés vs AUCUN).
+  * Adaptateur zernio.ts : option logKind sur zernioRequest → CHAQUE POST /inbox/conversations(+/messages), upload média, création/révocation session, test webhook journalisé avec statut HTTP + erreur Zernio exacte ; lectures de statut NON journalisées (anti-flood polling) ; conversation sans id dans la réponse → trace explicite.
+  * NOUVELLES lectures : listWebhookDeliveryLogs (GET /webhooks/logs, vérité terrain maillon 2 côté émetteur, rétention 30 j) + listInboxConversations (GET /inbox/conversations — les messages du téléphone atteignent-ils Zernio ?).
+- ENDPOINT DIAGNOSTIC : GET /api/whatsapp/zernio/diagnostic (cache mémoire 8 s, rate-limit) — agrège sessions sandbox + inbox + livraisons Zernio + WEventLog + derniers WMessage → 5 maillons L1..L5 avec état (ok/warn/error/muted), résumé, détail ; verdict global = PREMIER maillon cassé + action recommandée en français. POST {action:"test-webhook"} force une livraison de test.
+- UI : carte « Diagnostic de la chaîne » (chain-diagnostic-panel.tsx) dans le panneau sandbox — verdict coloré, 5 maillons avec pastilles, badges session/sandbox, bouton « Tester la livraison », JOURNAL EN DIRECT (30 derniers événements, badge origine Local/Vercel, max-h-96 + scroll), poll 20 s + rafraîchissement manuel.
+- VÉRIFICATIONS E2E :
+  * tsc 0 erreur, lint 0 erreur.
+  * Incident résolu en route : db.wEventLog undefined → serveur dev démarré AVANT le push du schéma ; PIÈGE reconduit du shell persistant : DATABASE_URL SQLite fantôme hérité par le process (inserts WEventLog silencieusement perdus + .catch masque) → redémarrage avec env -u DATABASE_URL (Next charge .env=Neon) ; règle reconduite : toujours vérifier /proc/<pid>/environ après un redémarrage serveur.
+  * Chaîne COMPLÈTE prouvée en local par un webhook signé format Zernio réel (« Bonjour », téléphone fictif 33600123456) : 1-receive info → 2-signature ok → 3-parse ok (« Message text reçu : « Bonjour » — moteur déclenché ») → 4-engine ok (3564 ms, 1 réponse) → 5-send + POST /inbox/conversations HTTP 400 « This phone is not activated for sandbox sends » (erreur Zernio exacte capturée — comportement attendu pour un numéro sans session active). Utilisateur test purgé (cascade), 0 résidu.
+  * Navigateur (agent-browser) : carte rendue, verdict « Goulot identifié : Téléphone → Zernio » + action ; bouton « Tester la livraison » cliqué → toast + livraison Zernio 200 constatée dans leurs logs ; 0 erreur console/page ; capture mobile 390px OK (audit-screenshots/28-diag-*.png).
+  * Session sandbox rafraîchie via la route instrumentée (template renvoyé au téléphone, expiration 24 h).
+- Commit cbbf32e poussé sur main → déploiement Vercel en cours (le webhook de production doit être instrumenté pour que les livraisons réelles laissent des traces origin=vercel visibles depuis le local via Neon partagé).
+
+Stage Summary:
+- RÉPONSE À LA QUESTION : le goulot est identifié et AFFICHABLE EN DIRECT — L1 « Téléphone → Zernio » : la session sandbox reste pending (activatedAt null) et l'inbox Zernio est vide ⇒ les réponses du téléphone n'atteignent JAMAIS Zernio (Meta/Zernio sandbox), tout le reste de la chaîne est validé (livraisons Zernio→serveur 200, signature, moteur, envois).
+- Instrumentation persistée en base partagée : les événements de PRODUCTION (Vercel) seront visibles depuis le panneau local (badge origine) — y compris après l'ephémère des logs Vercel.
+- Console : grep « [wa-chain » dans dev.log / logs Vercel.
+- Action utilisateur si L1 persiste après une réponse fraîche au DERNIER message : (a) vérifier que le numéro WhatsApp du téléphone est exactement +237 693 84 59 41 (double SIM), (b) envoyer un message tout neuf (pas une réponse) au +1 202 908 7457, (c) si la session reste pending → incident côté pipeline sandbox Zernio/Meta → contacter le support Zernio ou connecter un numéro de production.
+- En attente : déploiement Vercel + vérification qu'un test-webhook post-déploiement apparaît avec origin=vercel dans le journal local (valide la prémisse « Neon partagé »).
