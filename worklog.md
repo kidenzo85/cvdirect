@@ -2325,3 +2325,25 @@ Stage Summary:
   (3) Neon non fonctionnel : client Prisma sqlite + URL Postgres incompatibles + schéma non poussé (prouvé par /api/documents ko).
 - Plan de correction validé : (a) utilisateur règle ZERNIO_WEBHOOK_SECRET sur Vercel (valeur exacte fournie) ; (b) agent reçoit la chaîne de connexion Neon → provider postgresql + db push + .env local Neon (bonus : données sandbox persistantes inter-reboots) + commit/push → rebuild Vercel ; (c) vérification E2E signée ; (d) création session sandbox → activation par bouton SUR LE TÉLÉPHONE (leçon Task 21) → « Bonjour » → réponse du bot.
 - En attente utilisateur : chaîne de connexion Neon (format postgresql://…) + variable Vercel corrigée.
+
+---
+Task ID: 27
+Agent: Z.ai Code (lead)
+Task: Migration Neon Postgres (user a fourni la chaîne de connexion) + lien bot wa.me partageable + réponse produit « approbation manuelle vs production ».
+
+Work Log:
+- MIGRATION NEON : prisma/schema.prisma provider sqlite → postgresql (aucun type incompatible — 14 Json seulement, 13 modèles) ; db push via l'endpoint POOLÉ fourni (channel_binding=require accepté par Prisma 6.19.2, 14 s) → tables créées dans Neon ; client Postprés généré.
+- .env : DATABASE_URL → Neon poolé ; maîtres reconstruits. INCIDENT en cours de route : mes seds de test avec « & » non échappé ont amputé .env ET les maîtres (2/1 lignes) + le journal du garde affichait « complet » à tort (bug de message : RESTORED vide ≠ .env complet — le garde fait confiance au maître). Réparé : .env 11 lignes réécrit via heredoc, maîtres 11/11 vérifiés par wc -l, serveur redémarré, sendConfigured:true retrouvé. LEÇON : toute manipulation .env doit être suivie de `wc -l` ; message du garde corrigé à surveiller (cosmétique).
+- Découverte ENV FANTÔME : le shell persistant de l'outil Bash réinjecte DATABASE_URL=SQLite (export initial figé, /proc/$$/environ) même après unset → tout script Prisma lancé depuis le shell doit recevoir DATABASE_URL explicite ; scripts/db-push.sh immunisé (export DATABASE_URL="$DB_URL" avant prisma). Le SERVEUR lui-même est propre (/proc vérifié : aucune var héritée → .env chargé intégralement).
+- BOOT-SÛR (anti-casse au reboot suivant) : scripts/db-push.sh (Postgres → push ; SQLite purge plateforme → SAUT gracieux, sinon la sous-shell set -e de /start.sh mourrait avant `bun run dev`) + package.json db:push pointe dessus ; env-guard.sh règle 3-bis : DATABASE_URL == signature exacte de purge plateforme ET maître différent → remplacée par le maître (chirurgical).
+- LIEN BOT (réponse à la question produit) : ZernioStatus + botLink (wa.me/<digits>?text=Bonjour) + botLinkProductionReady (accountSource === "connected") ; carte UI « Lien du bot » dans zernio-sandbox-panel (copier testé → toast, ouvrir, guide sandbox vs production) ; capture audit-screenshots/27-bot-link-card.png. tsc 0 erreur, lint 0 erreur.
+- VÉRIFICATIONS E2E : local /api/documents ok:true (Neon), simulateur complet (accueil 2 000/1 500/1 000 XAF), persistance prouvée (conversation survit à un redéparrage serveur — données dans Postgres externe), nettoyage users test (0 restant, URL explicite pour contourner le shell fantôme).
+- PRODUCTION VERCEL (après commit ba50e03) : GET / 200 ; /api/documents → ok:true (NEON FONCTIONNE EN PROD — le bloc n°3 de Task 26 est levé) ; echo signé → 200 {ok:true,ignored:true} (LE SECRET WEBHOOK VERCEL A ÉTÉ CORRIGÉ PAR L'UTILISATEUR — bloc n°2 levé) ; VRAI message signé « Bonjour » → 200 → conversation 2 messages (« Bonjour » + « Bienvenue chez CVDirect 👋… ») lisible depuis Vercel ET depuis le local (Neon partagé) — bloc idempotence/moteur validé en prod.
+- SESSION SANDBOX CRÉÉE pour +237693845941 (id 6aba8f399f9a8ec2d277f4f2, pending, expire 2026-09-29T16:00Z) : message template envoyé sur le téléphone — l'utilisateur doit répondre « start » DEPUIS LE TÉLÉPHONE (leçon Task 21) puis envoyer « Bonjour » : le flux réel téléphone → Zernio → webhook Vercel (qui fonctionne désormais) → moteur → réponse devrait ENFIN vivrе.
+
+Stage Summary:
+- PRODUCTION OPÉRATIONNELLE : déploiement Vercel + Neon Postgres + signature webhook + moteur conversationnel — la chaîne complète est validée par un vrai message signé traité de bout en bout (2 messages en base Neon).
+- Migration livrée : provider postgresql + tables Neon + boot-sûr reboot (db-push.sh skip gracieux + garde DATABASE_URL) + .env.example documenté.
+- Lien bot wa.me : visible dans l'onglet Bot WhatsApp (copier/ouvrir + guide) — il deviendra « libre d'accès pour tous » dès qu'un numéro de production sera connecté chez Zernio (botLinkProductionReady).
+- Réponse produit consignée : sandbox = appairage manuel par testeur (contrainte Meta/Zernio dev) ; production = 100 % automatique (tout utilisateur qui écrit au numéro déclenche le bot, aucune approbation) ; le lien de partage = wa.me/<numéro>?text=Bonjour.
+- En attente utilisateur : activer la session (répondre « start » au message sandbox DEPUIS LE TÉLÉPHONE) puis tester « Bonjour » ; à terme : connecter un vrai numéro WhatsApp Business chez Zernio pour la production grand public ; MYCOOLPAY_API_KEY encore vide (paiements en simulation) ; révoquer l'ancien token GitHub.
