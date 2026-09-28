@@ -15,6 +15,7 @@ import type { CvData, Education, Experience, LanguageItem, LetterData, SkillItem
 import { getWhatsAppSettings, type WhatsAppSettings } from "./settings";
 import { journalMessage, journalOutgoing } from "./journal";
 import { journalBodyOf, journalBodyOfIncoming, type WInMessage, type WOutMessage } from "./messages";
+import { canonWaPhoneDigits } from "./phones";
 import { sendToWhatsApp } from "./zernio";
 import {
   draftCoverLetter,
@@ -124,9 +125,14 @@ export const BUTTONS = {
 // Normalisation & parsing heuristiques (français)
 // ------------------------------------------------------------
 
-/** Normalise un numéro vers « chiffres uniquement » (E.164 sans +). */
+/**
+ * Normalise un numéro vers « chiffres uniquement » (E.164 sans +),
+ * Cameroun canonicalisé en 9 chiffres (délégation à phones.ts —
+ * même règle que zernio.digitsOnly pour une clé unique partout).
+ * Voir phones.ts pour la règle legacy 8 chiffres → moderne 9 chiffres.
+ */
 export function normalizePhone(raw: string): string {
-  return raw.replace(/\D/g, "").slice(0, 15);
+  return canonWaPhoneDigits(raw);
 }
 
 function deaccentLower(text: string): string {

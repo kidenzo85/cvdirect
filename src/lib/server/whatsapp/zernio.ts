@@ -22,6 +22,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { db } from "@/lib/server/db";
 import { logWEvent } from "./event-log";
 import type { WInMessage, WOutMessage } from "./messages";
+import { canonWaPhoneDigits } from "./phones";
 
 // ------------------------------------------------------------
 // Constantes & petits utilitaires
@@ -46,11 +47,13 @@ export function isSendConfigured(): boolean {
   return env("ZERNIO_API_KEY") !== "" && env("ZERNIO_API_BASE") !== "";
 }
 
-/** Chiffres seuls — même sémantique que engine.normalizePhone.
- * Copie locale obligatoire : engine.ts importe sendToWhatsApp, une
- * dépendance inverse créerait un cycle d'imports. */
+/** Chiffres seuls — même sémantique que engine.normalizePhone
+ * (délégation au module feuille phones.ts : PAS de cycle d'imports,
+ * la règle Cameroun legacy 8 chiffres → moderne 9 chiffres y vit
+ * une seule fois pour les DEUX normalisations — conversation Zernio,
+ * WUser, journaux et envois partagent ainsi la même clé téléphone). */
 function digitsOnly(raw: string): string {
-  return raw.replace(/\D/g, "").slice(0, 15);
+  return canonWaPhoneDigits(raw);
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
