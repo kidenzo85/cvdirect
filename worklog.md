@@ -2284,3 +2284,22 @@ Work Log:
 Stage Summary:
 - Cause racine éliminée : tout build (Vercel ou local) régénère désormais systématiquement le client Prisma avant `next build` — robuste aux futures réinstallations de node_modules et aux déploiements neufs.
 - NB production (rappel) : SQLite sur Vercel reste non persistant — la migration Neon Postgres demeure le prérequis de production ; ce correctif ne concerne que la compilation.
+
+---
+Task ID: 25-b
+Agent: Z.ai Code (lead)
+Task: Restauration .env après reboot complet + durcissement anti-perte (suite du fix build 25).
+
+Work Log:
+- DIAGNOSTIC RACINE (nouveauté vs Task 24) : au boot de ce tour, /start.sh a supprimé tout le projet puis restauré /home/sync/repo.tar — l'archive ne contient QUE le git (250 fichiers trackés + 844 entrées .git/, zéro fichier non-tracké). db/env.master étant gitignoré (secrets jamais poussés — correct), les deux maîtres de Task 24 étaient STRUCTURELLEMENT condamnés aux reboots complets : la protection validée en Task 24 ne couvrait que les purges .env sans reboot machine. La DB db/custom.db est également recréée vide à chaque boot (db:push de /start.sh) — les conversations sandbox sont éphémères entre reboots.
+- RESTAURATION IMMÉDIATE : .env complet réécrit (11 clés — valeurs réinjectées depuis le contexte conversationnel où l'utilisateur les a fournies ; ZERNIO_ACCOUNT_ID laissé vide = auto-découverte, historique confirmé ligne 1066 du worklog) → `env-backup.sh` (maîtres reconstruits db/env.master + ~/.cvdirect-env.master) → `env-guard.sh` « .env complet — aucune action ».
+- NOUVEAU SCRIPT git-tracké scripts/env-inject.sh : injection rapide post-reboot (lit KEY=VALUE sur stdin ou fichier, FUSION sans écrasement des clés absentes, reconstruit les maîtres, aucune valeur journalisée). Tests : fusion propre + idempotence (ré-injection → toujours 1 seule ligne GROQ_API_KEY) + garde OK.
+- REDÉMARRAGE dev server détaché (double-fork setsid, technique Task 24) : ancien process (démarré 11:17 avec .env purgé) arrêté proprement (kill -PGID), port 3000 libéré, relance `bun run dev`.
+- VÉRIFICATIONS : GET /api/whatsapp/zernio/status → sendConfigured:true, webhookSecretConfigured:true, accountId auto-découvert (6a180a03…, source sandbox), sandboxNumber +12029087457. E2E navigateur : page / 200 sans erreur console ; simulateur → accueil complet (prix/packs/paiements) ; dev.log montre « HTTP 400 /inbox/conversations » (envoi réel TENTÉ avec la clé — 400 attendu pour numéro fictif sans conversation active) au lieu de l'ancien « envoi non configuré ». Preuves : audit-screenshots/25-build-fix-simulator-ok.png, 25-env-restored-simulator-e2e.png. Nettoyage : 2 users test supprimés, 0 résidu.
+- Commits poussés : 383a478 (fix build prisma generate) + 398935a (worklog 25) + le présent.
+
+Stage Summary:
+- .env RESTAURÉ et opérationnel (toutes clés actives dans le process — Zernio/Groq/OpenRouter).
+- ARCHITECTURE ANTI-PERTE à 3 niveaux : (1) maîtres locaux + garde = accidents en session (rm/écrasement, purge sans reboot) ; (2) scripts/env-inject.sh (git-tracké, pérenne) = restauration en ~10 s après reboot complet, valeurs réinjectées depuis la conversation ; (3) production = env vars Vercel (persistantes et sûres — recommandation maintenue).
+- LIMITE STRUCTURELLE documentée : les secrets ne peuvent PAS survivre aux reboots complets sans être git-trackés (interdit : repo public) — après chaque reboot, une réinjection (automatique par l'agent depuis le contexte, ou manuelle par l'utilisateur) est nécessaire. La DB sandbox est aussi recréée vide à chaque reboot.
+- RAPPELS en attente côté utilisateur : webhook Zernio toujours pointé sur https://cvdirect.vercel.app/api/whatsapp/webhook (Task 21 — à re-régistrer vers la cible de test choisie) ; migration Neon Postgres = prérequis avant toute utilisation sérieuse de la prod Vercel ; révoquer l'ancien token GitHub exposé.
