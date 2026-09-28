@@ -2404,3 +2404,22 @@ Stage Summary:
 - Fuite de sécurité corrigée : /api/whatsapp/zernio/status ne révèle plus le secret HMAC des webhooks (commit d8de305, déploiement Vercel en cours) — rotation du secret à envisager.
 - ENV LOCAL : secrets perdus au reboot complet (structurel, Task 25-b) — réinjection utilisateur nécessaire pour le diagnostic local direct ; la prod Vercel (intacte) suffit aux tests réels WhatsApp.
 - Session sandbox actuelle expire le 29/09/2026 16:37 UTC (17:37 Douala) — une session qui expire sans s'activer re-partira du même bug si le pipeline Zernio n'est pas corrigé ; le numéro virtuel de production est le contournement le plus direct.
+
+---
+Task ID: 30
+Agent: Z.ai Code (lead)
+Task: Réponse du support Zernio reçue (pipeline validé des deux côtés, soupçon Meta) + test utilisateur avec 2e numéro +237675864448 → rédaction de la contre-réponse EN prête à envoyer.
+
+Work Log:
+- RÉPONSE SUPPORT ZERNIO (contenu) : template sandbox_start ACK par Meta à chaque envoi (wamid) → l'utilisateur le reçoit ; numéro sandbox partagé sain, 11+ sessions activées la même semaine (Mexique, Brésil, EAU, Argentine, Colombie, Inde — AUCUN pays africain) ; ZÉRO ligne inbound pour le wa_id 237693845941 sur 7 jours (même pas « unmatched ») → hypothèse : Meta ne livre pas l'inbound de CE sender camerounais vers la WABA sandbox partagée ; recommandations : vérifier coches de distribution + 24h + handset principal, tester un autre numéro/SIM ; activation manuelle impossible (reply-gated by design).
+- TEST UTILISATEUR n°2 : numéro +237675864448 (2e SIM/handset/compte WhatsApp) → échec IDENTIQUE : template reçu, « start » envoyé depuis l'app mobile, aucune réponse du bot.
+- DIAGNOSTIC FRAIS (28/09 20:46 UTC via routes publiques prod Vercel) : session pending phoneE164 237675864448 (créée 20:38 UTC, expire 29/09 20:38 UTC), activatedAt null, inboxConversations 0, message.received 0 (deliveriesTotal 5, tous webhook.test) — faits factuels horodatés injectés dans la contre-réponse.
+- LIVRABLE : download/support-zernio-reply.md — contre-réponse EN structurée : (1) compte-rendu test n°2 avec timestamps précis ; (2) réponses aux 3 checkpoints du support (24h ✓ minutes, handset principal ✓, app mobile ✓) ; (3) PLACEHOLDER à compléter par l'utilisateur : coches de distribution du « start » (1 coche = Meta ne distribue pas / 2 coches = contredit le « zero inbound » Zernio) avec tableau explicatif FR ; (4) 3 questions : grep logs pays +237 entier (deux wa_ids fournis), autres signalements Cameroun/Afrique, confirmation que le numéro dédié payant bypass l'activation reply-gated ; (5) offre de test depuis un numéro non camerounais (isolation de la variable pays).
+- ARGUMENTAIRE : l'échec sur 2 numéros +237 différents (SIM/handset/comptes distincts) + l'absence de tout pays africain dans la liste des sessions saines → thèse renforcée d'un problème de routage régional Meta Cameroun → WABA sandbox US partagée.
+- Worklog + commit + push (document en download/, git-tracké).
+
+Stage Summary:
+- La boucle support est prête à se refermer : contre-réponse EN factuelle prête à copier-coller (download/support-zernio-reply.md), appuyée sur un diagnostic frais horodaté (20:46 UTC) qui confirme l'échec identique du 2e numéro camerounais.
+- Information la plus décisive restante : les COCHES du message « start » côté téléphone (à compléter par l'utilisateur avant envoi — 1 vs 2 coches discriminate Meta vs intake Zernio).
+- Contournement de plus en plus crédible : numéro virtuel dédié payant (bypass total de l'activation reply-gated — question de confirmation posée au support dans la contre-réponse) ; l'intégration CVDirect est déjà prête pour ce mode (botLinkProductionReady automatique).
+- Prochaine action utilisateur possible : test avec un numéro non camerounais (parent/ami à l'étranger) pour isoler définitivement la variable pays.
