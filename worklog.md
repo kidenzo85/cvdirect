@@ -2267,3 +2267,20 @@ Stage Summary:
 - Anti-régression : fr byte-identique (accueil, galerie, PDF 46/46 templates pixel-identiques par 24-C), en/es vérifiés de bout en bout au navigateur/API, PDF extraits et validés en base.
 - Captures preuve : audit-screenshots/24-qa-01…07.
 - Restes documentés : taglines/noms du catalogue de templates en français (données produit), courtoisie protocolaire « demande » (Monsieur/Madame) en repli fr pour les sessions non latines, envois Zernio 400 tant qu'aucune conversation sandbox active (attendu).
+
+---
+Task ID: 25
+Agent: Z.ai Code (lead)
+Task: Correction de l'échec de build « Module "@prisma/client" has no exported member "WSubscription" » (engine.ts:11).
+
+Work Log:
+- Diagnostic : client Prisma LOCAL à jour (WSubscription ×563 + WConversationState.lang dans node_modules/.prisma/client/index.d.ts) → l'erreur provenait d'une installation fraîche sans génération (build Vercel) : l'ancien postinstall ne copiait que le binaire skia canvas, `prisma generate` n'était jamais exécuté avant `next build` → type-check contre le stub @prisma/client vide.
+- Correction package.json (commit 383a478, poussé sur main) :
+  * `build` : `prisma generate && next build && cp -r .next/static .next/standalone/.next/ && cp -r public .next/standalone/` — génération garantie AVANT le type-check, indépendamment des hooks d'installation (bun n'exécute pas toujours les postinstall).
+  * `postinstall` : `prisma generate && cp -f …skia… || true` — double protection best-effort (n'échoue jamais l'install ; l'échec fort volontaire reste dans build).
+- Preuve du mécanisme (simulation exacte de l'état Vercel) : `rm -rf node_modules/.prisma` → `bun run db:generate` → client restauré avec WSubscription (563) → `bunx tsc --noEmit` EXIT 0 (l'erreur signalée disparaît).
+- `bun run lint` : 0 erreur. Dev server :3000 intact pendant toute l'opération (GET / → 200 en 80 ms ; /api/documents → {ok:true,cvs:[],letters:[]} — DB opérationnelle avec le client régénéré).
+
+Stage Summary:
+- Cause racine éliminée : tout build (Vercel ou local) régénère désormais systématiquement le client Prisma avant `next build` — robuste aux futures réinstallations de node_modules et aux déploiements neufs.
+- NB production (rappel) : SQLite sur Vercel reste non persistant — la migration Neon Postgres demeure le prérequis de production ; ce correctif ne concerne que la compilation.
