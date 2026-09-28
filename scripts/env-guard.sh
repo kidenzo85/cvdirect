@@ -111,6 +111,21 @@ if [ ! -f "$ENV_FILE" ]; then
 fi
 
 # --- 3. .env présent → fusion des clés critiques manquantes ---
+# 3 bis. DATABASE_URL : la purge plateforme écrit exactement la valeur
+# SQLite par défaut. Si le maître porte une AUTRE base (Postgres Neon
+# depuis la Task 27), cette signature est remplacée — règle chirurgicale,
+# aucun autre écrasement (une édition manuelle volontaire reste reine
+# tant qu'elle ne colle pas au motif de purge).
+PLATFORM_DEFAULT_DB="file:/home/z/my-project/db/custom.db"
+if [ -f "$ENV_FILE" ] && [ -n "$MASTER" ]; then
+  current_db="$(value_of "$ENV_FILE" DATABASE_URL)"
+  master_db="$(value_of "$MASTER" DATABASE_URL)"
+  if [ "$current_db" = "$PLATFORM_DEFAULT_DB" ] && [ -n "$master_db" ] && [ "$master_db" != "$PLATFORM_DEFAULT_DB" ]; then
+    printf '%s\n' "$(grep -vE "^DATABASE_URL=" "$ENV_FILE")" > "$ENV_FILE"
+    printf 'DATABASE_URL=%s\n' "$master_db" >> "$ENV_FILE"
+    log_line "DATABASE_URL purge plateforme (SQLite par défaut) — remplacée par la base du maître (Postgres)"
+  fi
+fi
 RESTORED=()
 for key in "${CRITICAL_KEYS[@]}"; do
   current="$(value_of "$ENV_FILE" "$key")"

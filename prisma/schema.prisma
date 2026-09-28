@@ -11,7 +11,9 @@ generator client {
 }
 
 datasource db {
-  provider = "sqlite"
+  // Production & dev partagent la même base Neon Postgres (persistance
+  // inter-reboots + prérequis serverless Vercel — SQLite non persistant).
+  provider = "postgresql"
   url      = env("DATABASE_URL")
 }
 

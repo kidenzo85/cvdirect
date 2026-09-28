@@ -826,6 +826,12 @@ export interface ZernioStatus {
   accountSource: ZernioAccountSource;
   sandboxNumber: string;
   businessNumber: string;
+  /** Lien WhatsApp partageable (wa.me) du numéro business — prêt pour
+   *  la production ; en sandbox il reste informatif (appairage requis). */
+  botLink: string;
+  /** true tant que le numéro est le sandbox partagé (tests) — le lien
+   *  ne doit être diffusé qu'une fois le numéro de production connecté. */
+  botLinkProductionReady: boolean;
   session: unknown;
   webhooks: unknown[];
   canTest: boolean;
@@ -859,6 +865,19 @@ export async function fetchZernioStatus(): Promise<ZernioStatus> {
     if (hooks.ok) webhooks = hooks.webhooks ?? [];
   }
 
+  // Lien de démarrage partageable (Task 27) : wa.me/<numéro> avec message
+  // pré-rempli « Bonjour ». En production, tout utilisateur qui l'ouvre
+  // et envoie le message déclenche automatiquement la conversation bot
+  // (aucune approbation manuelle). En sandbox, le numéro est partagé et
+  // nécessite l'appairage — le lien est alors informatif.
+  const businessDigits = digitsOnly(env("W_BUSINESS_NUMBER"));
+  const botLink =
+    businessDigits !== ""
+      ? `https://wa.me/${businessDigits}?text=${encodeURIComponent("Bonjour")}`
+      : "";
+  const botLinkProductionReady =
+    sendConfigured && accountSource === "connected" && businessDigits !== "";
+
   return {
     ok: true,
     sendConfigured,
@@ -868,6 +887,8 @@ export async function fetchZernioStatus(): Promise<ZernioStatus> {
     accountSource,
     sandboxNumber,
     businessNumber: env("W_BUSINESS_NUMBER"),
+    botLink,
+    botLinkProductionReady,
     session,
     webhooks,
     canTest: sendConfigured && accountId !== null,

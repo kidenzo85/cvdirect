@@ -32,9 +32,11 @@ import {
   Check,
   ChevronDown,
   Clock,
+  Copy,
   FlaskConical,
   HelpCircle,
   KeyRound,
+  Link2,
   Loader2,
   MessageSquare,
   Mic,
@@ -132,6 +134,11 @@ interface ZernioStatusResponse {
   /** Extension additive (Task 23) : absente sur les déploiements plus
    *  anciens — le rendu doit rester correct sans elle. */
   ai?: AiRelayStatusInfo;
+  /** Extension additive (Task 27) : lien wa.me de démarrage du bot. */
+  botLink?: string;
+  /** true uniquement quand un numéro de PRODUCTION est connecté chez
+   *  Zernio (le lien est alors libre d'accès pour tous). */
+  botLinkProductionReady?: boolean;
 }
 
 /** Réponse de POST /api/whatsapp/zernio/sandbox. */
@@ -683,6 +690,74 @@ export function ZernioSandboxPanel() {
                       l'appel. Les autres fonctionnalités de l'onglet restent utilisables.
                     </p>
                   )}
+
+                  {/* ===== 1 bis. Lien du bot (partage production — Task 27) ===== */}
+                  {status.botLink ? (
+                    <>
+                      <Separator />
+                      <section aria-label="Lien de démarrage du bot WhatsApp" className="flex flex-col gap-2">
+                        <h4 className="text-xs font-semibold tracking-wider text-muted-foreground uppercase">
+                          Lien du bot
+                        </h4>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <code
+                            className="min-w-0 flex-1 truncate rounded-md bg-muted px-2.5 py-1.5 font-mono text-xs"
+                            title={status.botLink}
+                          >
+                            {status.botLink}
+                          </code>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="gap-1.5"
+                            onClick={() => {
+                              const link = status.botLink ?? "";
+                              const copied = navigator.clipboard?.writeText(link);
+                              if (copied) {
+                                void copied.then(
+                                  () => toast.success("Lien copié — partagez-le où vous voulez !"),
+                                  () => toast.error("Copie impossible — sélectionnez le lien manuellement."),
+                                );
+                              } else {
+                                toast.error("Copie impossible — sélectionnez le lien manuellement.");
+                              }
+                            }}
+                          >
+                            <Copy className="size-3.5" aria-hidden="true" />
+                            Copier
+                          </Button>
+                          <Button asChild variant="outline" size="sm" className="gap-1.5">
+                            <a
+                              href={status.botLink}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              title="Ouvrir la conversation WhatsApp (test)"
+                            >
+                              <Link2 className="size-3.5" aria-hidden="true" />
+                              Ouvrir
+                            </a>
+                          </Button>
+                        </div>
+                        {status.botLinkProductionReady ? (
+                          <p className="flex items-start gap-2 text-xs text-emerald-700 dark:text-emerald-300">
+                            <Check className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                            Numéro de production connecté : toute personne qui ouvre ce lien et envoie
+                            le message démarre automatiquement une conversation avec le bot — sans
+                            aucune intervention de votre part.
+                          </p>
+                        ) : (
+                          <p className="flex items-start gap-2 text-xs text-muted-foreground">
+                            <HelpCircle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                            Mode bac à sable : ce numéro est partagé et réservé aux tests
+                            (activation du numéro requise). Dès qu&apos;un numéro WhatsApp
+                            Business de production sera connecté chez Zernio, ce même lien sera
+                            accessible à tous vos utilisateurs, sans approbation manuelle.
+                          </p>
+                        )}
+                      </section>
+                    </>
+                  ) : null}
                 </div>
               ) : null}
 
