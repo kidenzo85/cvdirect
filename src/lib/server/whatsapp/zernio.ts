@@ -1066,7 +1066,22 @@ export async function fetchZernioStatus(): Promise<ZernioStatus> {
     }
 
     const hooks = await listWebhooks();
-    if (hooks.ok) webhooks = hooks.webhooks ?? [];
+    if (hooks.ok) {
+      // Sécurité (Task 29) : le secret HMAC de chaque webhook ne doit
+      // JAMAIS quitter le serveur (la route /status est publique) — on
+      // ne renvoie qu'un booléen « secretConfigured ». Champs conservés
+      // inchangés par ailleurs (contrat frontend : id/_id, name, url,
+      // events, isActive — le secret n'y était jamais lu).
+      webhooks = (hooks.webhooks ?? []).map((entry) => {
+        const record = asRecord(entry);
+        if (record === null) return entry;
+        const { secret, ...rest } = record;
+        return {
+          ...rest,
+          secretConfigured: typeof secret === "string" && secret !== "",
+        };
+      });
+    }
   }
 
   // Lien de démarrage partageable (Task 27) : wa.me/<numéro> avec message
