@@ -277,3 +277,37 @@ model WSetting {
   key   String @id
   value Json
 }
+
+/// Journal d'observabilité de la chaîne WhatsApp (Task 28) : chaque
+/// maillon du parcours téléphone → Zernio → webhook → moteur → réponse
+/// y laisse une trace persistée. La base Neon étant partagée entre le
+/// dev local et la production Vercel, le panneau « Diagnostic de la
+/// chaîne » voit les événements des DEUX origines — y compris ceux que
+/// les journaux éphémères de Vercel rendent invisibles.
+model WEventLog {
+  id        String   @id @default(cuid())
+  /// Catégorie : webhook (entrée reçue) | send (appel API Zernio sortant) | sandbox (cycle de vie session)
+  kind      String
+  /// Où l'événement a été écrit : local | vercel
+  origin    String   @default("local")
+  /// Maillon de la chaîne : 1-receive | 2-signature | 3-parse | 4-engine | 5-send | lifecycle
+  stage     String   @default("")
+  /// ok | ignored | error | info
+  status    String   @default("info")
+  /// Type d'événement Zernio (message.received…) ou endpoint appelé
+  event     String   @default("")
+  /// Téléphone concerné (chiffres seuls), si connu
+  phone     String   @default("")
+  /// Clé d'idempotence du message concerné, si connue
+  messageKey String  @default("")
+  /// Statut HTTP observé (réponse webhook ou envoi Zernio)
+  httpStatus Int?
+  /// Durée du traitement en ms, si mesurée
+  durationMs Int?
+  /// Détail lisible — aperçu tronqué, JAMAIS de secret ni de corps brut
+  detail    String   @default("")
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([kind, createdAt])
+}

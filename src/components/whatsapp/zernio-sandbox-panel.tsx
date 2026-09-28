@@ -25,6 +25,7 @@ import {
   type ReactNode,
 } from "react";
 import { motion } from "framer-motion";
+import { ChainDiagnosticPanel } from "@/components/whatsapp/chain-diagnostic-panel";
 import {
   AlertTriangle,
   Bot,
@@ -1005,6 +1006,10 @@ export function ZernioSandboxPanel() {
                       </p>
                     ) : null}
                   </section>
+
+                  {/* ===== 3ter. Diagnostic de la chaîne (Task 28) ===== */}
+                  <Separator />
+                  <ChainDiagnosticPanel />
 
                   {/* ===== 3bis. Relais IA (extension additive — absente = rien d'affiché) ===== */}
                   {ai ? (

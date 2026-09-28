@@ -20,6 +20,7 @@
 
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { db } from "@/lib/server/db";
+import { logWEvent } from "./event-log";
 import type { WInMessage, WOutMessage } from "./messages";
 
 // ------------------------------------------------------------
@@ -85,16 +86,30 @@ interface ZernioResponse {
 
 async function zernioRequest(
   path: string,
-  options: { method?: string; json?: unknown; form?: FormData; timeoutMs?: number } = {},
+  options: {
+    method?: string;
+    json?: unknown;
+    form?: FormData;
+    timeoutMs?: number;
+    /** Journalisation WEventLog (Task 28) : "send" pour les envois de
+     * messages/médias, "sandbox" pour le cycle de vie des sessions.
+     * Les lectures de statut (status/diagnostic) ne journalisent PAS
+     * (elles polleraient la table à chaque rafraîchissement UI). */
+    logKind?: "send" | "sandbox";
+    /** Téléphone associé à l'appel journalisé, si connu. */
+    logPhone?: string;
+  } = {},
 ): Promise<ZernioResponse> {
   if (!isSendConfigured()) return { ok: false, status: 0, data: null };
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? SEND_TIMEOUT_MS);
+  const startedAt = Date.now();
+  const method = options.method ?? "GET";
   try {
     const headers: Record<string, string> = { Authorization: `Bearer ${env("ZERNIO_API_KEY")}` };
     if (options.json !== undefined) headers["Content-Type"] = "application/json";
     const response = await fetch(apiUrl(path), {
-      method: options.method ?? "GET",
+      method,
       headers,
       body: options.json !== undefined ? JSON.stringify(options.json) : options.form,
       signal: controller.signal,
@@ -106,9 +121,38 @@ async function zernioRequest(
     } catch {
       // Corps vide (204…) — data reste null.
     }
+    if (options.logKind !== undefined) {
+      const serverError =
+        str(asRecord(data)?.error) || str(asRecord(asRecord(data)?.data)?.error) || str(asRecord(data)?.message);
+      await logWEvent({
+        kind: options.logKind,
+        stage: options.logKind === "sandbox" ? "lifecycle" : "5-send",
+        status: response.ok ? "ok" : "error",
+        event: `${method} ${path}`.slice(0, 80),
+        phone: options.logPhone,
+        httpStatus: response.status,
+        durationMs: Date.now() - startedAt,
+        detail:
+          response.ok
+            ? `Appel Zernio réussi en ${Date.now() - startedAt} ms.`
+            : `Échec appel Zernio en ${Date.now() - startedAt} ms${serverError !== "" ? ` — « ${serverError.slice(0, 160)} »` : ""}.`,
+      });
+    }
     return { ok: response.ok, status: response.status, data };
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
+    if (options.logKind !== undefined) {
+      await logWEvent({
+        kind: options.logKind,
+        stage: options.logKind === "sandbox" ? "lifecycle" : "5-send",
+        status: "error",
+        event: `${method} ${path}`.slice(0, 80),
+        phone: options.logPhone,
+        httpStatus: 0,
+        durationMs: Date.now() - startedAt,
+        detail: `Zernio injoignable — ${reason.slice(0, 160)}`,
+      });
+    }
     console.error(`[whatsapp/zernio] échec réseau ${path} : ${reason}`);
     return { ok: false, status: 0, data: null };
   } finally {
@@ -271,10 +315,16 @@ function extractConversationId(data: unknown): string | null {
 // ------------------------------------------------------------
 
 /** POST /inbox/conversations/{id}/messages — canal riche (boutons, quick replies, médias). */
-async function postConversationMessage(conversationId: string, body: Record<string, unknown>): Promise<void> {
+async function postConversationMessage(
+  conversationId: string,
+  body: Record<string, unknown>,
+  phone?: string,
+): Promise<void> {
   const result = await zernioRequest(`/inbox/conversations/${encodeURIComponent(conversationId)}/messages`, {
     method: "POST",
     json: body,
+    logKind: "send",
+    logPhone: phone,
   });
   if (!result.ok) {
     console.error(
@@ -295,6 +345,8 @@ async function sendConversationCreatingText(
   const result = await zernioRequest("/inbox/conversations", {
     method: "POST",
     json: { accountId, participantId: normalizedPhone, message: text.slice(0, MAX_TEXT) },
+    logKind: "send",
+    logPhone: normalizedPhone,
   });
   if (!result.ok) {
     console.error(
@@ -306,6 +358,19 @@ async function sendConversationCreatingText(
   if (conversationId !== null) {
     rememberConversation(normalizedPhone, conversationId);
     await persistConversation(normalizedPhone, conversationId);
+  } else {
+    // Succès HTTP mais conversation introuvable dans la réponse : trace
+    // explicite (sinon l'envoi suivant réessaierait la création en boucle).
+    await logWEvent({
+      kind: "send",
+      stage: "5-send",
+      status: "error",
+      event: "POST /inbox/conversations",
+      phone: normalizedPhone,
+      httpStatus: result.status,
+      durationMs: null,
+      detail: "Réponse Zernio sans id de conversation — envoi non confirmable, conversation non mémorisée.",
+    });
   }
   return conversationId;
 }
@@ -323,7 +388,7 @@ async function sendText(
 ): Promise<string | null> {
   if (text.trim() === "") return conversationId;
   if (conversationId !== null) {
-    await postConversationMessage(conversationId, { accountId, message: text.slice(0, MAX_TEXT) });
+    await postConversationMessage(conversationId, { accountId, message: text.slice(0, MAX_TEXT) }, normalizedPhone);
     return conversationId;
   }
   return sendConversationCreatingText(accountId, normalizedPhone, text);
@@ -481,11 +546,15 @@ async function sendOneMessage(
         .map((button) => ({ type: "postback", title: (button.label ?? "").slice(0, 20), payload: button.id }))
         .filter((button) => button.title !== "" && button.payload !== "");
       if (conversationId !== null && buttons.length > 0) {
-        await postConversationMessage(conversationId, {
-          accountId,
-          message: intro.slice(0, MAX_TEXT),
-          buttons,
-        });
+        await postConversationMessage(
+          conversationId,
+          {
+            accountId,
+            message: intro.slice(0, MAX_TEXT),
+            buttons,
+          },
+          normalizedPhone,
+        );
         return conversationId;
       }
       // Repli : la création de conversation ne supporte pas les boutons →
@@ -506,7 +575,11 @@ async function sendOneMessage(
       if (conversationId !== null && quickReplies.length > 0) {
         // Quick replies WhatsApp = puces tapables ; le texte numéroté
         // garantit la lisibilité si les puces sont repliées.
-        await postConversationMessage(conversationId, { accountId, message: full, quickReplies });
+        await postConversationMessage(
+          conversationId,
+          { accountId, message: full, quickReplies },
+          normalizedPhone,
+        );
         return conversationId;
       }
       return sendText(accountId, normalizedPhone, conversationId, full);
@@ -523,12 +596,16 @@ async function sendOneMessage(
       }
       const url = await uploadMediaBase64(base64, mime, imageFilenameFromMime(mime));
       if (url === null) return ensured;
-      await postConversationMessage(ensured, {
-        accountId,
-        message: (message.imageCaption ?? "").slice(0, MAX_TEXT),
-        attachmentUrl: url,
-        attachmentType: "image",
-      });
+      await postConversationMessage(
+        ensured,
+        {
+          accountId,
+          message: (message.imageCaption ?? "").slice(0, MAX_TEXT),
+          attachmentUrl: url,
+          attachmentType: "image",
+        },
+        normalizedPhone,
+      );
       return ensured;
     }
 
@@ -543,13 +620,17 @@ async function sendOneMessage(
       }
       const url = await uploadMediaBase64(base64, "application/pdf", filename.slice(0, 200));
       if (url === null) return ensured;
-      await postConversationMessage(ensured, {
-        accountId,
-        message: (message.documentCaption ?? "").slice(0, MAX_TEXT),
-        attachmentUrl: url,
-        attachmentType: "file",
-        attachmentName: filename.slice(0, 200),
-      });
+      await postConversationMessage(
+        ensured,
+        {
+          accountId,
+          message: (message.documentCaption ?? "").slice(0, MAX_TEXT),
+          attachmentUrl: url,
+          attachmentType: "file",
+          attachmentName: filename.slice(0, 200),
+        },
+        normalizedPhone,
+      );
       return ensured;
     }
 
@@ -715,12 +796,36 @@ export async function createSandboxSession(
   const result = await zernioRequest("/whatsapp/sandbox/sessions", {
     method: "POST",
     json: { phone },
+    logKind: "sandbox",
+    logPhone: phone,
+    timeoutMs: 20_000,
   });
-  if (!result.ok) return { ok: false, error: zernioError(result) };
+  if (!result.ok) {
+    await logWEvent({
+      kind: "sandbox",
+      stage: "lifecycle",
+      status: "error",
+      event: "sandbox-create",
+      phone: phone.replace(/\D/g, "").slice(0, 15),
+      httpStatus: result.status,
+      detail: `Échec de création/rafraîchissement de session — « ${zernioError(result)} ».`,
+    });
+    return { ok: false, error: zernioError(result) };
+  }
   const record = asRecord(result.data);
   const inner = asRecord(record?.data);
   const session = record?.session ?? inner?.session ?? null;
   const sandboxNumber = str(record?.sandboxNumber) || str(inner?.sandboxNumber);
+  const sessionRecord = asRecord(session);
+  await logWEvent({
+    kind: "sandbox",
+    stage: "lifecycle",
+    status: "ok",
+    event: "sandbox-create",
+    phone: str(sessionRecord?.phoneE164) || phone.replace(/\D/g, "").slice(0, 15),
+    httpStatus: result.status,
+    detail: `Session ${str(sessionRecord?.status) || "pending"} créée/rafraîchie — message template envoyé au téléphone (expiration ${str(sessionRecord?.expiresAt) || "24 h"}). Répondre au message reçu pour activer.`,
+  });
   return {
     ok: true,
     ...(session !== null ? { session } : {}),
@@ -745,6 +850,7 @@ export async function listSandboxSessions(): Promise<{
 export async function revokeSandboxSession(sessionId: string): Promise<{ ok: boolean; error?: string }> {
   const result = await zernioRequest(`/whatsapp/sandbox/sessions/${encodeURIComponent(sessionId)}`, {
     method: "DELETE",
+    logKind: "sandbox",
   });
   if (!result.ok) return { ok: false, error: zernioError(result) };
   return { ok: true };
@@ -808,9 +914,107 @@ export async function registerWebhook(url: string): Promise<{ ok: boolean; webho
 }
 
 export async function testWebhook(webhookId: string): Promise<{ ok: boolean; error?: string }> {
-  const result = await zernioRequest("/webhooks/test", { method: "POST", json: { webhookId } });
+  const result = await zernioRequest("/webhooks/test", {
+    method: "POST",
+    json: { webhookId },
+    logKind: "sandbox",
+    timeoutMs: 15_000,
+  });
   if (!result.ok) return { ok: false, error: zernioError(result) };
   return { ok: true };
+}
+
+// ------------------------------------------------------------
+// Journaux de livraison Zernio + inbox (lecture seule — Task 28)
+// ------------------------------------------------------------
+
+/** Entrée du journal de livraison Zernio (miroir défensif — la
+ * réponse réelle peut contenir davantage de champs, on ne garde
+ * que ceux du diagnostic ; champs du contrat WebhookLog v1). */
+export interface ZernioDeliveryLog {
+  event: string;
+  status: string;
+  statusCode: number | null;
+  attemptNumber: number | null;
+  responseTime: number | null;
+  createdAt: string;
+  url: string;
+  errorMessage: string;
+  responseBody: string;
+}
+
+/** GET /webhooks/logs — tentatives de livraison du webhook, côté
+ * Zernio (vérité terrain du maillon 2 : « Zernio → notre serveur »).
+ * Rétention 30 jours côté Zernio. */
+export async function listWebhookDeliveryLogs(
+  limit = 15,
+): Promise<{ ok: boolean; logs?: ZernioDeliveryLog[]; total?: number; error?: string }> {
+  const capped = Math.min(Math.max(Math.floor(limit), 1), 100);
+  const result = await zernioRequest(`/webhooks/logs?limit=${capped}`, { timeoutMs: 15_000 });
+  if (!result.ok) return { ok: false, error: zernioError(result) };
+  const record = asRecord(result.data);
+  const rawLogs = Array.isArray(record?.logs) ? record.logs : [];
+  const logs: ZernioDeliveryLog[] = [];
+  for (const entry of rawLogs) {
+    const log = asRecord(entry);
+    if (log === null) continue;
+    logs.push({
+      event: str(log.event),
+      status: str(log.status),
+      statusCode: typeof log.statusCode === "number" ? log.statusCode : null,
+      attemptNumber: typeof log.attemptNumber === "number" ? log.attemptNumber : null,
+      responseTime: typeof log.responseTime === "number" ? log.responseTime : null,
+      createdAt: str(log.createdAt),
+      url: str(log.url),
+      errorMessage: str(log.errorMessage),
+      responseBody: str(log.responseBody).slice(0, 200),
+    });
+  }
+  const total = asRecord(record?.pagination) ? Number(asRecord(record?.pagination)?.total ?? 0) : logs.length;
+  return { ok: true, logs, total: Number.isFinite(total) ? total : logs.length };
+}
+
+/** Conversation de l'inbox Zernio (miroir défensif). */
+export interface ZernioInboxConversation {
+  id: string;
+  platform: string;
+  /** Dernier aperçu de message (texte tronqué). */
+  lastMessagePreview: string;
+  updatedAt: string;
+  participants: string[];
+}
+
+/** GET /inbox/conversations — conversations de l'inbox Zernio : si le
+ * téléphone de test y apparaît, ses messages ATTEIGNENT Zernio (le
+ * goulot est alors en aval) ; inbox vide = ils n'arrivent JAMAIS
+ * (goulot téléphone → Meta → Zernio, maillon 1). */
+export async function listInboxConversations(
+  limit = 20,
+): Promise<{ ok: boolean; conversations?: ZernioInboxConversation[]; error?: string }> {
+  const capped = Math.min(Math.max(Math.floor(limit), 1), 50);
+  const result = await zernioRequest(`/inbox/conversations?limit=${capped}`, { timeoutMs: 15_000 });
+  if (!result.ok) return { ok: false, error: zernioError(result) };
+  const record = asRecord(result.data);
+  const rawConversations = Array.isArray(record?.data) ? record.data : [];
+  const conversations: ZernioInboxConversation[] = [];
+  for (const entry of rawConversations) {
+    const conversation = asRecord(entry);
+    if (conversation === null) continue;
+    const participants: string[] = [];
+    const rawParticipants = Array.isArray(conversation.participants) ? conversation.participants : [];
+    for (const participant of rawParticipants) {
+      const id = str(asRecord(participant)?.id) || str(participant);
+      if (id !== "") participants.push(id.slice(0, 40));
+    }
+    conversations.push({
+      id: str(conversation.id) || str(conversation._id),
+      platform: str(conversation.platform),
+      lastMessagePreview: str(conversation.lastMessage ?? conversation.lastMessagePreview).slice(0, 120),
+      updatedAt: str(conversation.updatedAt ?? conversation.lastMessageAt),
+      participants: participants.slice(0, 6),
+    });
+  }
+  return { ok: true, conversations };
 }
 
 // ------------------------------------------------------------
