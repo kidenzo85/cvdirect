@@ -32,7 +32,7 @@ import {
 } from "./ai";
 import { relayTranscribe } from "@/lib/server/ai-relay";
 import { extractPdfText, renderFirstPagePng } from "./pdf";
-import { getTemplateGridPreview, getTemplatePreview } from "./pdf/template-previews";
+import { getTemplatePreview } from "./pdf/template-previews";
 import {
   generateCvDocumentPdf,
   generateDemandeDocumentPdf,
@@ -59,7 +59,6 @@ import {
   resolveSessionLang,
   t,
   type BotLang,
-  type BotMessageKey,
 } from "./i18n";
 
 // ------------------------------------------------------------
@@ -76,6 +75,9 @@ export const BUTTONS = {
   menuCv: "menu_cv",
   menuLetter: "menu_letter",
   menuDemande: "menu_demande",
+  // Task 34-c2 : option d'accueil « CV + Lettre » (pack 2 documents,
+  // la lettre est rédigée gratuitement après le CV — voir fulfillments).
+  menuPack: "menu_pack",
   menuAffiliation: "menu_affiliation",
   backMenu: "back_menu",
   // Historique (3 templates d'origine) — conservés pour les vieux transcripts.
@@ -407,7 +409,9 @@ interface DemandeDraft {
 }
 
 interface EngineContext {
-  docType?: "cv" | "lettre" | "demande";
+  /** Type de parcours ; "pack" = option d'accueil CV + Lettre (Task 34-c2) :
+  *    le CV est payé au tarif pack, la lettre est offerte ensuite. */
+  docType?: "cv" | "lettre" | "demande" | "pack";
   /** Template du catalogue 34 (id du fichier wa-templates.ts). */
   template?: string;
   cv?: PartialCv;
@@ -493,12 +497,14 @@ function readLanguages(value: unknown): LanguageItem[] | undefined {
     .filter((item) => item.name !== "");
 }
 
-function readContext(raw: Prisma.JsonValue): EngineContext {
+/** Lecture défensive du contexte JSON persisté (exportée pour les
+ *  fulfillments — enchaînement lettre offerte du pack, Task 34-c2). */
+export function readContext(raw: Prisma.JsonValue): EngineContext {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return {};
   const value = raw as Record<string, unknown>;
   const context: EngineContext = {};
 
-  if (value.docType === "cv" || value.docType === "lettre" || value.docType === "demande") context.docType = value.docType;
+  if (value.docType === "cv" || value.docType === "lettre" || value.docType === "demande" || value.docType === "pack") context.docType = value.docType;
   if (typeof value.template === "string" && value.template.length <= 40) context.template = value.template;
   if (typeof value.lastDocId === "string") context.lastDocId = value.lastDocId;
   if (typeof value.draftDocId === "string") context.draftDocId = value.draftDocId;
@@ -631,12 +637,10 @@ function welcomeMessages(settings: WhatsAppSettings, lang: BotLang): WOutMessage
   return [
     {
       kind: "list",
-      text: t(lang, "welcome.text", {
-        cvPrice: settings.cvPriceXaf,
-        letterPrice: settings.letterPriceXaf,
-        demandePrice: settings.demandePriceXaf,
-        currency: settings.currency,
-      }),
+      // Task 34-c1 : texte ultra-court, SANS paramètre de prix (les prix
+      // vivent dans les descriptions d'options — welcome.text n'interpole
+      // plus aucun {{}}).
+      text: t(lang, "welcome.text"),
       listTitle: t(lang, "welcome.listTitle"),
       listOptions: [
         {
@@ -655,11 +659,16 @@ function welcomeMessages(settings: WhatsAppSettings, lang: BotLang): WOutMessage
           description: t(lang, "welcome.opt.demande.desc", { price: settings.demandePriceXaf, currency: settings.currency }),
         },
         {
+          id: BUTTONS.menuPack,
+          label: t(lang, "welcome.opt.pack"),
+          description: t(lang, "welcome.opt.pack.desc", { price: settings.packPriceXaf, currency: settings.currency }),
+        },
+        { id: BUTTONS.menuOffers, label: t(lang, "welcome.opt.offers"), description: t(lang, "welcome.opt.offers.desc") },
+        {
           id: BUTTONS.menuAffiliation,
           label: t(lang, "welcome.opt.affiliation"),
           description: t(lang, "welcome.opt.affiliation.desc"),
         },
-        { id: BUTTONS.menuOffers, label: t(lang, "welcome.opt.offers"), description: t(lang, "welcome.opt.offers.desc") },
       ],
       buttons: [{ id: BUTTONS.backMenu, label: t(lang, "common.btn.menu") }],
     },
@@ -667,24 +676,19 @@ function welcomeMessages(settings: WhatsAppSettings, lang: BotLang): WOutMessage
 }
 
 // ------------------------------------------------------------
-// Galeries de templates (46 modèles — grilles d'aperçus + listes ≤ 6)
+// Galeries de templates (46 modèles — CAROUSELS de cartes carrées)
 // ------------------------------------------------------------
 
-const CATEGORY_KEYS: Record<WTemplateCategory, { singular: BotMessageKey; plural: BotMessageKey }> = {
-  cv: { singular: "gallery.cat.cv.singular", plural: "gallery.cat.cv.plural" },
-  lettre: { singular: "gallery.cat.lettre.singular", plural: "gallery.cat.lettre.plural" },
-  demande: { singular: "gallery.cat.demande.singular", plural: "gallery.cat.demande.plural" },
-};
-
-/** Galerie complète d'une catégorie : pour chaque chunk de 6, une GRILLE
- *  d'aperçus numérotée 2×3 (badge 1-6 = ordre popular-first, noms sous les
- *  cellules) INSÉRÉE AVANT la liste — les numéros de la grille correspondent
- *  aux options de la liste qui suit. Si la grille échoue (null), la liste
- *  seule est envoyée : le parcours ne peut jamais échouer. */
+/** Galerie complète d'une catégorie : pour chaque chunk de 6 templates,
+ *  UN message « carousel » (cartes média natives WhatsApp via Zernio,
+ *  image carrée format=card, un bouton « Choisir » par carte dont le tap
+ *  revient en buttonId = tpl_<id> — résolu par resolveTemplateChoice,
+ *  aucun changement inbound). Le repli en liste numérotée est GARANTI par
+ *  l'adaptateur Zernio (Task 34-b : < 2 cartes valides, pas de conversation
+ *  ou rejet HTTP → liste équivalente) : le moteur n'envoie volontairement
+ *  plus NI grille PNG NI message list ici. */
 async function templateGalleryMessages(category: WTemplateCategory, lang: BotLang): Promise<WOutMessage[]> {
   const templates = waTemplatesByCategory(category);
-  const singular = t(lang, CATEGORY_KEYS[category].singular);
-  const plural = t(lang, CATEGORY_KEYS[category].plural);
   const messages: WOutMessage[] = [];
   const chunkSize = 6;
   const chunks: (typeof templates)[] = [];
@@ -694,36 +698,21 @@ async function templateGalleryMessages(category: WTemplateCategory, lang: BotLan
 
   for (let chunkIndex = 0; chunkIndex < chunks.length; chunkIndex += 1) {
     const chunk = chunks[chunkIndex];
-    const isLast = chunkIndex === chunks.length - 1;
-    const header =
-      chunkIndex === 0
-        ? t(lang, "gallery.headerFirst", { count: templates.length, plural })
-        : t(lang, "gallery.headerNext", { index: chunkIndex + 1, total: chunks.length });
-
-    // Grille d'aperçus AVANT la liste (jamais bloquante : null → liste seule).
-    const grid = await getTemplateGridPreview(category, chunk.map((template) => template.id), lang);
-    if (grid !== null) {
-      messages.push({
-        kind: "image",
-        imageBase64: grid.toString("base64"),
-        imageMime: "image/png",
-        imageCaption: t(lang, "gallery.gridCaption", { max: Math.min(chunk.length, 6) }),
-      });
-    }
-
     messages.push({
-      kind: "list",
-      text: header,
-      listTitle: t(lang, "gallery.listTitle", { singular, index: chunkIndex + 1, total: chunks.length }),
-      listOptions: chunk.map((template) => ({
+      kind: "carousel",
+      text:
+        chunkIndex === 0
+          ? t(lang, "carousel.text")
+          : t(lang, "carousel.more", { index: chunkIndex + 1, total: chunks.length }),
+      cards: chunk.map((template) => ({
         id: `tpl_${template.id}`,
-        label: template.name,
+        title: template.name,
         description: template.listDescription,
-        accentHex: template.accentHex,
+        // URL RELATIVE (contrat 34-a/34-b) : l'adaptateur d'envoi l'absolutise
+        // (NEXT_PUBLIC_APP_URL ?? VERCEL_URL) pour le média header Zernio.
+        imageUrl: `/api/whatsapp/template-preview?category=${category}&template=${encodeURIComponent(template.id)}&format=card`,
       })),
-      ...(isLast
-        ? { buttons: [{ id: BUTTONS.backMenu, label: t(lang, "common.btn.menu") }] }
-        : {}),
+      cardButtonLabel: t(lang, "carousel.btn.choose"),
     });
   }
   return messages;
@@ -827,6 +816,33 @@ const TEMPLATE_CHANGE_WORDS = [
   "vorlagen",
   "wechseln",
 ];
+
+// ------------------------------------------------------------
+// Pack CV + Lettre (Task 34-c2) — mots libres de choix à l'accueil
+// ------------------------------------------------------------
+
+/** Mots libres acceptés pour choisir le PACK « CV + Lettre » (includes
+ *  sur le texte désaccentué minuscule). Testés AVANT la branche CV de
+ *  l'accueil : « cv + lettre » matcherait sinon /(^|\s)cv(\s|$)/. */
+const PACK_CHOICE_KEYWORDS = [
+  "pack",
+  "cv + lettre",
+  "cv et lettre",
+  "cv+l",
+  "les deux",
+  "les 2",
+  "complet",
+  "both",
+  "bundle",
+  "combo",
+  "todo",
+  // Espagnol « ambos » (les deux).
+  "ambos",
+];
+
+function isPackChoiceText(flat: string): boolean {
+  return PACK_CHOICE_KEYWORDS.some((word) => flat.includes(word));
+}
 
 // ------------------------------------------------------------
 // Mots-clés de saisie multilingues (Task 24-E) — un utilisateur
@@ -959,7 +975,9 @@ function subscriptionStatusMessages(sub: WSubscription, lang: BotLang): WOutMess
 }
 
 function cvModeButtons(lang: BotLang): WOutMessage {
-  return buttonsMessage(t(lang, "cvMode.text"), [
+  // Hint vocal (Task 34-c2, clé voice.hint livrée par 34-c1) : le vocal
+  // fonctionne pour TOUT mode choisi ici (transcription avant dispatch).
+  return buttonsMessage(`${t(lang, "cvMode.text")}\n${t(lang, "voice.hint")}`, [
     { id: BUTTONS.modeFill, label: t(lang, "cvMode.btn.fill") },
     { id: BUTTONS.modePhoto, label: t(lang, "cvMode.btn.photo") },
     { id: BUTTONS.modeVoice, label: t(lang, "cvMode.btn.voice") },
@@ -978,6 +996,11 @@ function cvPhotoPrompt(lang: BotLang): WOutMessage {
  *  CV « dictée » (en dessous, le vocal est traité comme une réponse
  *  texte ordinaire — « remplir », « photo », un nom court…). */
 const VOICE_DICTATION_MIN_CHARS = 80;
+
+/** Longueur minimale d'un texte libre (étape cv_mode) pour tenter
+ *  l'extraction IA « un seul message » (Task 34-c2) — en dessous, la
+ *  réponse est trop courte pour décrire un parcours : menu des modes. */
+const CV_SMART_MIN_CHARS = 60;
 
 function voiceDictationPrompt(lang: BotLang): WOutMessage {
   return textMessage(t(lang, "voice.dictationPrompt"));
@@ -1481,13 +1504,15 @@ function paymentMessage(uuid: string, amount: number, currency: string, lang: Bo
 /** Crée (ou réutilise) la transaction et renvoie le message de paiement.
  *  kind "document" = comportement historique inchangé ; "pack" / "subscription"
  *  = offre tarifaire ATTACHÉE au document en cours (le webhook livre le
- *  document et active l'offre via fulfillPaidTransaction). */
+ *  document et active l'offre via fulfillPaidTransaction). `intro` (Task
+ *  34-c2) remplace le titre du message de paiement (rappel pack). */
 async function startPayment(
   user: WUser,
   context: EngineContext,
   settings: WhatsAppSettings,
   kind: "document" | "pack" | "subscription" = "document",
   lang: BotLang,
+  intro?: string,
 ): Promise<WOutMessage[]> {
   const docId = context.lastDocId;
   if (!docId) return welcomeMessages(settings, lang);
@@ -1518,7 +1543,7 @@ async function startPayment(
 
   await db.wDocument.update({ where: { id: doc.id }, data: { status: "awaiting_payment" } });
   context.lastTxUuid = transaction.providerUuid;
-  return [paymentMessage(transaction.providerUuid, transaction.amount, transaction.currency, lang)];
+  return [paymentMessage(transaction.providerUuid, transaction.amount, transaction.currency, lang, intro)];
 }
 
 /** Crée (ou réutilise) une transaction d'offre SANS document en cours
@@ -1691,7 +1716,26 @@ async function handleDocPay(
         }
       }
 
-      // 3) Aucune couverture → options de paiement (unité / pack / forfait).
+      // 3) Parcours « CV + Lettre » (Task 34-c2) : une SEULE option — le
+      //    paiement du pack (montant packPriceXaf, transaction kind "pack"
+      //    avec documentId = ce CV → le fulfillment livre le CV, crédite
+      //    +1 document et enchaîne la lettre offerte).
+      if (context.docType === "pack") {
+        return {
+          step,
+          context,
+          messages: await startPayment(
+            user,
+            context,
+            settings,
+            "pack",
+            lang,
+            t(lang, "pack.intro", { price: settings.packPriceXaf, currency: settings.currency }),
+          ),
+        };
+      }
+
+      // 4) Aucune couverture → options de paiement (unité / pack / forfait).
       return { step, context, messages: paymentOptionsMessages(doc, settings, lang) };
     }
 
@@ -2129,6 +2173,19 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
 
   // ---- Accueil ----
   if (step === "welcome") {
+    // ORDRE CRITIQUE (Task 34-c2) : le pack AVANT le CV — « cv + lettre »
+    // matcherait sinon la branche CV ci-dessous (test /(^|\s)cv(\s|$)/).
+    if (action === BUTTONS.menuPack || isPackChoiceText(flat)) {
+      context.docType = "pack";
+      return {
+        step: "cv_template",
+        context,
+        messages: [
+          textMessage(t(lang, "pack.intro", { price: settings.packPriceXaf, currency: settings.currency })),
+          ...(await templateGalleryMessages("cv", lang)),
+        ],
+      };
+    }
     if (action === BUTTONS.menuCv || /(^|\s)cv(\s|$)|curriculum/.test(flat)) {
       context.docType = "cv";
       return { step: "cv_template", context, messages: await templateGalleryMessages("cv", lang) };
@@ -2243,6 +2300,22 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
       }
     }
 
+    // Formulaire pas-à-pas (Task 34-c2) : conservé en REPLI explicite —
+    // accessible par mot-clé (« formulaire », « pas à pas »…) alors que le
+    // bouton ✍️ et ses mots-clés historiques mènent désormais au mode
+    // intelligent « un seul message » ci-dessous. NB : « form » est testé
+    // en MOT ENTIER (\b) — en includes il matcherait « formations », mot
+    // central d'un parcours décrit en texte libre (bug avéré au probe).
+    if (
+      flat.includes("formulaire") ||
+      /\bform\b/.test(flat) ||
+      flat.includes("pas a pas") ||
+      flat.includes("etape par etape") ||
+      flat.includes("step by step") ||
+      flat.includes("pasos")
+    ) {
+      return { step: "cv_identity", context, messages: [textMessage(t(lang, "cvIdentity.prompt"))] };
+    }
     if (
       action === BUTTONS.modeFill ||
       flat.includes("remplir") ||
@@ -2255,7 +2328,8 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
       flat.includes("compila") ||
       flat.includes("ausfullen")
     ) {
-      return { step: "cv_identity", context, messages: [textMessage(t(lang, "cvIdentity.prompt"))] };
+      // Mode intelligent (Task 34-c2) : le parcours en UN message libre.
+      return { step: "cv_mode", context, messages: [textMessage(t(lang, "cvSmart.prompt"))] };
     }
     if (
       action === BUTTONS.modePhoto ||
@@ -2288,6 +2362,34 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
       return { step: "cv_mode", context, messages: [voiceDictationPrompt(lang)] };
     }
 
+    // Saisie intelligente (Task 34-c2) : texte libre LONG à l'étape cv_mode
+    // (après tous les mots-clés de mode) → tentative d'extraction IA en UN
+    // message — même confirmation que la photo/le vocal. Le parcours pack
+    // suit exactement ce chemin (rien de spécifique ici).
+    if (step === "cv_mode" && text.length >= CV_SMART_MIN_CHARS) {
+      try {
+        const extracted = await extractCvFromText(text, lang);
+        if (hasAnyCvData(extracted)) {
+          mergeExtracted(context, extracted);
+          return {
+            step: "cv_confirm",
+            context,
+            messages: [
+              buttonsMessage(cvConfirmSummary(context.cv ?? {}, lang), [
+                { id: BUTTONS.cvConfirmOk, label: t(lang, "cvConfirm.btn.ok") },
+                { id: BUTTONS.cvConfirmEdit, label: t(lang, "cvConfirm.btn.edit") },
+              ]),
+            ],
+          };
+        }
+      } catch (error) {
+        console.error("[whatsapp/engine] extraction texte libre impossible :", error);
+      }
+      // Échec extraction → re-prompt du mode intelligent (PAS le formulaire,
+      // qui reste accessible par le mot-clé « formulaire »).
+      return { step: "cv_mode", context, messages: [textMessage(t(lang, "cvSmart.prompt"))] };
+    }
+
     if (step === "cv_identity" && text !== "") {
       const identity = parseIdentityBlock(text);
       if (identity.name === "" && identity.email === "" && identity.phone === "") {
@@ -2315,7 +2417,10 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
     if (step === "cv_mode") {
       return { step: "cv_mode", context, messages: [cvModeButtons(lang)] };
     }
-    return { step: "cv_identity", context, messages: [textMessage(t(lang, "cvIdentity.prompt"))] };
+    // Fall-through final (cv_identity sans texte exploitable, Task 34-c2) :
+    // retour au mode intelligent — le formulaire pas-à-pas reste accessible
+    // par le mot-clé « formulaire ».
+    return { step: "cv_mode", context, messages: [textMessage(t(lang, "cvSmart.prompt"))] };
   }
 
   if (step === "cv_confirm") {

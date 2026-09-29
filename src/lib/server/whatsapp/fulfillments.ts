@@ -10,8 +10,9 @@
 // ============================================================
 
 import { db } from "@/lib/server/db";
-import type { WTransaction } from "@prisma/client";
-import { deliverPaidDocument } from "./engine";
+import type { Prisma, WTransaction } from "@prisma/client";
+import { deliverPaidDocument, readContext } from "./engine";
+import { normalizeBotLang, t } from "./i18n";
 import { journalOutgoing } from "./journal";
 import { journalBodyOf, type WOutMessage } from "./messages";
 import { getWhatsAppSettings } from "./settings";
@@ -71,6 +72,38 @@ export async function fulfillPaidTransaction(transaction: WTransaction): Promise
             "🎁 Pack activé ! Votre prochain document est OFFERT — il sera gratuit à la prochaine création.",
           ),
         ]);
+
+        // Enchaînement « CV + Lettre » (Task 34-c2) : si la conversation
+        // vient de l'option d'accueil pack (docType "pack" dans l'état —
+        // conservé par deliverPaidDocument via readContext), la lettre
+        // OFFERTE démarre immédiatement. État basculé sur lt_offer avec
+        // poste/entreprise préremplis depuis le CV livré (cv/cv template/
+        // lastDocId conservés tels quels — le CV est déjà livré), puis
+        // annonce + prompt envoyés via une clé idempotente dédiée
+        // (<txId>:letter). La suite est AUTOMATIQUE : lt_offer → lt_tone →
+        // lt_draft (IA) → preview → previewGetPdf → packCredits > 0 →
+        // lettre GRATUITE (couverture pack du moteur, zéro changement).
+        const state = await db.wConversationState.findUnique({ where: { userId: tx.userId } });
+        const context = state ? readContext(state.context) : {};
+        if (context.docType === "pack") {
+          const cv = context.cv ?? {};
+          const letter = {
+            ...(context.letter ?? {}),
+            jobTitle: cv.jobTitle ?? "",
+            company: cv.experiences && cv.experiences.length > 0 ? cv.experiences[0].company : "",
+          };
+          // Langue de session persistée par le moteur (WConversationState.lang,
+          // maintenue sur chaque message entrant — voir processIncomingMessage).
+          const lang = normalizeBotLang(state?.lang);
+          await db.wConversationState.update({
+            where: { userId: tx.userId },
+            data: { step: "lt_offer", context: { ...context, letter } as unknown as Prisma.InputJsonValue },
+          });
+          await sendAndJournal(tx.userId, user.whatsappNumber, `${tx.id}:letter`, [
+            textMessage(t(lang, "pack.letterOffer")),
+            textMessage(t(lang, "ltOffer.prompt")),
+          ]);
+        }
       } else {
         // Achat depuis le menu offres, sans document en cours.
         await sendAndJournal(tx.userId, user.whatsappNumber, tx.id, [
