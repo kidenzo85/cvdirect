@@ -56,6 +56,56 @@ const MAX_CAROUSEL_BODY_TEXT = 1024;
  *  (l'agent 34-c1/34-c2 s'en charge) ; repli « Choisir » ici si absent. */
 const CAROUSEL_BUTTON_LABEL = "Choisir";
 
+/**
+ * Résout l'image d'une carte de carousel en URL HÉBERGÉE ZERNIO
+ * (upload-direct) plutôt qu'en lien public vers notre route serverless.
+ *
+ * CAUSE RACINE (Task 38, preuve inbox) : le lien public pointe vers la
+ * génération À LA VOLÉE de l'aperçu (cold start 1-3 s par template) —
+ * Meta rejette la livraison avec « Media upload error » au-delà de son
+ * budget de téléchargement. L'image est donc générée EN PROCESS (cache
+ * process-level de template-previews) PUIS téléversée chez Zernio :
+ * Meta récupère ensuite un média sur l'infra Zernio (rapide, fiable).
+ *
+ * Repli propre : génération ou téléversement impossibles → lien public
+ * absolutisé (comportement historique — peut réussir à chaud).
+ */
+async function resolveCardImageUrl(imageUrl: string): Promise<string> {
+  const relative = imageUrl.startsWith("/") ? imageUrl : null;
+  if (relative !== null && relative.startsWith("/api/whatsapp/template-preview?")) {
+    try {
+      const params = new URLSearchParams(relative.split("?")[1] ?? "");
+      const category = params.get("category");
+      const templateId = params.get("template");
+      const format = params.get("format");
+      if (
+        (category === "cv" || category === "lettre" || category === "demande") &&
+        templateId !== null &&
+        templateId !== "" &&
+        format === "card"
+      ) {
+        // Import DYNAMIQUE : pdfjs/@napi-rs ne chargent que pour les
+        // envois de carrousels (les autres routes restent légères).
+        const { getTemplateCardPreview } = await import(
+          "@/lib/server/whatsapp/pdf/template-previews"
+        );
+        const png = await getTemplateCardPreview(category, templateId);
+        if (png !== null && png.length > 0) {
+          const hosted = await uploadMediaBase64(
+            png.toString("base64"),
+            "image/png",
+            `carte-${category}-${templateId}.png`,
+          );
+          if (hosted !== null) return hosted;
+        }
+      }
+    } catch (error) {
+      console.error("[whatsapp/zernio] résolution d'image de carte impossible :", error);
+    }
+  }
+  return absoluteUrl(imageUrl);
+}
+
 function env(name: string): string {
   return (process.env[name] ?? "").trim();
 }
@@ -113,6 +163,19 @@ function absoluteUrl(relative: string): string {
         ? `https://${vercelUrl.replace(/\/+$/, "")}`
         : "http://localhost:3000";
   return `${base}${relative.startsWith("/") ? "" : "/"}${relative}`;
+}
+
+/**
+ * Lien profond wa.me (Task 38) : les cartes de carousel WhatsApp ne
+ * supportent que des boutons CTA URL (l'enum Zernio rejette
+ * « quick_reply » — preuve inbox Task 38). Le bouton « Choisir » d'une
+ * carte ouvre donc le chat du bot avec le message PRÉREMPLI (nom du
+ * modèle) : l'utilisateur n'a qu'à envoyer — le moteur résout ce texte
+ * via resolveTemplateChoice (même mécanisme que les liens d'affiliation).
+ */
+function waMeDeepLink(prefillText: string): string {
+  const businessNumber = env("W_BUSINESS_NUMBER").replace(/\D/g, "") || "12029087457";
+  return `https://wa.me/${businessNumber}?text=${encodeURIComponent(prefillText.slice(0, 200))}`;
 }
 
 // ------------------------------------------------------------
@@ -681,14 +744,24 @@ async function sendOneMessage(
         .slice(0, MAX_CAROUSEL_CARDS);
       if (conversationId !== null && cards.length >= 2) {
         const buttonLabel = (message.cardButtonLabel ?? "").trim() || CAROUSEL_BUTTON_LABEL;
+        // Images HÉBERGÉES Zernio (Task 38) : la cause racine du rejet
+        // Meta était « Media upload error » — le lien public pointait vers
+        // la génération à la volée (cold start) ; l'upload-direct donne à
+        // Meta un média rapide et fiable. Repli : lien public absolutisé.
+        const resolvedLinks = await Promise.all(
+          cards.map(async (card) => ({
+            card,
+            link: await resolveCardImageUrl(card.imageUrl),
+          })),
+        );
         const interactive: Record<string, unknown> = {
           type: "carousel",
           body: { text: (message.text ?? "").slice(0, MAX_CAROUSEL_BODY_TEXT) },
           action: {
-            cards: cards.map((card, index) => ({
+            cards: resolvedLinks.map(({ card, link }, index) => ({
               card_index: index,
-              type: "quick_reply",
-              header: { type: "image", image: { link: absoluteUrl(card.imageUrl) } },
+              type: "cta_url",
+              header: { type: "image", image: { link } },
               body: {
                 text: [card.title, card.description ?? ""]
                   .filter((part) => part !== "")
@@ -696,8 +769,11 @@ async function sendOneMessage(
                   .slice(0, MAX_CAROUSEL_CARD_TEXT),
               },
               action: {
-                name: "quick_reply",
-                parameters: { display_text: buttonLabel.slice(0, 20), payload: card.id.slice(0, 200) },
+                name: "cta_url",
+                parameters: {
+                  display_text: buttonLabel.slice(0, 20),
+                  url: waMeDeepLink(card.title),
+                },
               },
             })),
           },
@@ -1530,16 +1606,19 @@ export async function sendZernioTestCarousel(
   // Lien profond wa.me : le tap ouvre le chat du bot avec le nom du
   // modèle prérempli (résolu côté moteur par resolveTemplateChoice —
   // même mécanisme que les liens d'affiliation existants).
-  const businessNumber = env("W_BUSINESS_NUMBER").replace(/\D/g, "") || "12029087457";
-  const waMeLink = (templateName: string): string =>
-    `https://wa.me/${businessNumber}?text=${encodeURIComponent(templateName)}`;
+  const waMeLink = (templateName: string): string => waMeDeepLink(templateName);
+
+  // Images HÉBERGÉES Zernio (upload-direct) — même correction que le
+  // parcours standard (cause racine « Media upload error » : Meta
+  // téléchargeait depuis notre route serverless à cold start 1-3 s).
+  const resolvedImages = await Promise.all(cards.map((card) => resolveCardImageUrl(card.imageUrl)));
 
   const cardBody = (card: (typeof cards)[number]): string =>
     [card.title, card.description ?? ""].filter((part) => part !== "").join(" — ").slice(0, MAX_CAROUSEL_CARD_TEXT);
 
-  const probeCards: Record<string, unknown>[] = cards.map((card) => {
+  const probeCards: Record<string, unknown>[] = cards.map((card, index) => {
     const base: Record<string, unknown> = {
-      header: { type: "image", image: { link: absoluteUrl(card.imageUrl) } },
+      header: { type: "image", image: { link: resolvedImages[index] ?? absoluteUrl(card.imageUrl) } },
       body: { text: cardBody(card) },
     };
     if (variant === "cta_url") {
