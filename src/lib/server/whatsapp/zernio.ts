@@ -1420,24 +1420,52 @@ export async function resolveZernioConversationId(phone: string): Promise<string
 }
 
 /**
+ * Variantes de payload carousel pour la sonde de diagnostic (Task 38) :
+ * Zernio a REJETÉ la carte `type: "quick_reply"` (HTTP 400, enum) alors
+ * que la spec OpenAPI évoque « a quick-reply type » non nommé. Chaque
+ * variante poste une forme candidate ; la lecture de l'inbox juste
+ * après (fetchZernioInboxMessages) désigne la forme qui livre un vrai
+ * message interactif carousel.
+ */
+export type CarouselProbeVariant =
+  | "quick_reply"
+  | "cta_url"
+  | "typeless"
+  | "cta_qr"
+  | "button"
+  | "reply";
+
+/**
  * Envoie un carousel de TEST (3 cartes popular de la catégorie cv :
- * sobre / moderne / creatif) au numéro donné, via sendToWhatsApp
- * EXISTANT — résolution de conversation, absolutisation des URLs
- * d'images et repli liste garanti restent à la charge de l'adaptateur
- * (aucune logique dupliquée). Le résultat « réellement livré » se lit
- * ensuite via fetchZernioInboxMessages ; un carousel refusé par Zernio
- * a déjà dégradé en liste équivalente (événement carousel-degraded
- * journalisé, lisible dans la carte Diagnostic).
+ * sobre / moderne / creatif) au numéro donné.
+ *  • variante par défaut (« quick_reply ») : via sendToWhatsApp EXISTANT
+ *    (résolution de conversation, absolutisation des URLs, repli liste
+ *    garanti par l'adaptateur) ;
+ *  • variantes de sonde (« cta_url », « typeless », « cta_qr »,
+ *    « button », « reply ») : POST interactif DIRECT (payload construit
+ *    ici, une seule tentative, AUCUN repli) pour lire l'erreur Zernio
+ *    exacte ou la livraison réelle — c'est une sonde, pas un envoi
+ *    utilisateur.
+ * Le résultat « réellement livré » se lit ensuite via
+ * fetchZernioInboxMessages ; un refus de la variante par défaut a déjà
+ * dégradé en liste équivalente (événement carousel-degraded).
  */
 export async function sendZernioTestCarousel(
   phone: string,
-): Promise<{ ok: boolean; conversationId: string | null; error?: string }> {
+  variant: CarouselProbeVariant = "quick_reply",
+): Promise<{
+  ok: boolean;
+  conversationId: string | null;
+  error?: string;
+  variant: CarouselProbeVariant;
+  degraded?: boolean;
+}> {
   if (!isSendConfigured()) {
-    return { ok: false, conversationId: null, error: "Envoi Zernio non configuré (clé API absente)." };
+    return { ok: false, conversationId: null, error: "Envoi Zernio non configuré (clé API absente).", variant };
   }
   const normalized = digitsOnly(phone);
   if (normalized === "") {
-    return { ok: false, conversationId: null, error: "Numéro de téléphone invalide (chiffres attendus)." };
+    return { ok: false, conversationId: null, error: "Numéro de téléphone invalide (chiffres attendus).", variant };
   }
   // 3 cartes popular de la catégorie cv — catalogue source unique
   // (titre = name, description = listDescription, image carrée format=card).
@@ -1459,27 +1487,99 @@ export async function sendZernioTestCarousel(
       ok: false,
       conversationId: null,
       error: "Catalogue de templates indisponible — carousel de test impossible.",
+      variant,
     };
   }
-  const message: WOutMessage = {
-    kind: "carousel",
-    text: "🎠 Test carousel CVDirect",
-    cards,
-    cardButtonLabel: "Choisir",
+
+  if (variant === "quick_reply") {
+    // Parcours STANDARD de l'adaptateur (repli liste garanti inclus).
+    const message: WOutMessage = {
+      kind: "carousel",
+      text: "🎠 Test carousel CVDirect",
+      cards,
+      cardButtonLabel: "Choisir",
+    };
+    const attempted = await sendToWhatsApp(normalized, [message]);
+    if (attempted === 0) {
+      return {
+        ok: false,
+        conversationId: null,
+        error: "Compte Zernio introuvable (accountId) — envoi impossible.",
+        variant,
+      };
+    }
+    const conversationId = await loadConversation(normalized);
+    return { ok: true, conversationId, variant };
+  }
+
+  // ---- Variantes de SONDE : POST interactif direct, sans repli ----
+  const { accountId } = await resolveAccountId();
+  if (accountId === null) {
+    return { ok: false, conversationId: null, error: "Compte Zernio introuvable (accountId).", variant };
+  }
+  // Conversation EXIGÉE par l'endpoint interactif — on la résout par un
+  // envoi texte anodin (crée la conversation si besoin, comme le fait
+  // l'adaptateur en createdConversation).
+  const conversationId = await loadConversation(normalized);
+  const effectiveConversationId =
+    conversationId ?? (await sendConversationCreatingText(accountId, normalized, "Sonde carousel CVDirect"));
+  if (effectiveConversationId === null) {
+    return { ok: false, conversationId: null, error: "Conversation Zernio introuvable pour la sonde.", variant };
+  }
+
+  // Lien profond wa.me : le tap ouvre le chat du bot avec le nom du
+  // modèle prérempli (résolu côté moteur par resolveTemplateChoice —
+  // même mécanisme que les liens d'affiliation existants).
+  const businessNumber = env("W_BUSINESS_NUMBER").replace(/\D/g, "") || "12029087457";
+  const waMeLink = (templateName: string): string =>
+    `https://wa.me/${businessNumber}?text=${encodeURIComponent(templateName)}`;
+
+  const cardBody = (card: (typeof cards)[number]): string =>
+    [card.title, card.description ?? ""].filter((part) => part !== "").join(" — ").slice(0, MAX_CAROUSEL_CARD_TEXT);
+
+  const probeCards: Record<string, unknown>[] = cards.map((card) => {
+    const base: Record<string, unknown> = {
+      header: { type: "image", image: { link: absoluteUrl(card.imageUrl) } },
+      body: { text: cardBody(card) },
+    };
+    if (variant === "cta_url") {
+      return {
+        ...base,
+        type: "cta_url",
+        action: { name: "cta_url", parameters: { display_text: "Choisir", url: waMeLink(card.title) } },
+      };
+    }
+    if (variant === "cta_qr") {
+      return { ...base, type: "cta_url", action: { name: "quick_reply", parameters: { display_text: "Choisir", payload: card.id } } };
+    }
+    if (variant === "button") {
+      return { ...base, type: "button", action: { name: "quick_reply", parameters: { display_text: "Choisir", payload: card.id } } };
+    }
+    if (variant === "reply") {
+      return { ...base, type: "reply", action: { name: "quick_reply", parameters: { display_text: "Choisir", payload: card.id } } };
+    }
+    // « typeless » : pas de champ type du tout.
+    return { ...base, action: { name: "quick_reply", parameters: { display_text: "Choisir", payload: card.id } } };
+  });
+
+  const interactive: Record<string, unknown> = {
+    type: "carousel",
+    body: { text: `🎠 Sonde carousel — variante ${variant}` },
+    action: { cards: probeCards.map((card, index) => ({ card_index: index, ...card })) },
   };
-  // « attempted » vaut 0 uniquement si l'envoi est IMPOSSIBLE (non
-  // configuré — déjà couvert — ou accountId introuvable) ; un carousel
-  // refusé en cours de route a déjà dégradé en liste (repli garanti).
-  const attempted = await sendToWhatsApp(normalized, [message]);
-  if (attempted === 0) {
+  const result = await postConversationMessage(
+    effectiveConversationId,
+    { accountId, interactive },
+    normalized,
+  );
+  if (!result.ok) {
     return {
       ok: false,
-      conversationId: null,
-      error: "Compte Zernio introuvable (accountId) — envoi impossible.",
+      conversationId: effectiveConversationId,
+      error: `Variante « ${variant} » rejetée (HTTP ${result.status}) — « ${zernioError(result)} »`,
+      variant,
     };
   }
-  // La conversation (connue ou créée par l'envoi) est maintenant en
-  // cache : on la retourne pour que l'UI puisse relire l'inbox aussitôt.
-  const conversationId = await loadConversation(normalized);
-  return { ok: true, conversationId };
+  return { ok: true, conversationId: effectiveConversationId, variant };
 }
+

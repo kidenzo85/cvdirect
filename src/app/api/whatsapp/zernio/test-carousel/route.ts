@@ -2,15 +2,21 @@
 // CVDirect — POST /api/whatsapp/zernio/test-carousel (Task 36-c)
 // ------------------------------------------------------------
 // Envoie un carousel de TEST (3 cartes popular cv : sobre / moderne /
-// creatif — images carrées format=card, bouton « Choisir ») via
-// sendToWhatsApp EXISTANT : résolution de conversation, absolutisation
-// des URLs et REPLI LISTE garanti restent à la charge de l'adaptateur
-// (un refus Zernio dégrade en liste + événement carousel-degraded dans
-// le journal de la carte Diagnostic).
+// creatif — images carrées format=card) :
+//  • variante « quick_reply » (défaut) : via sendToWhatsApp EXISTANT
+//    (résolution de conversation, absolutisation des URLs, repli liste
+//    garanti par l'adaptateur — un refus Zernio dégrade en liste +
+//    événement carousel-degraded dans le journal) ;
+//  • variantes de SONDE (Task 38) : « cta_url » (forme documentée :
+//    bouton CTA → lien profond wa.me prérempli), « typeless », « cta_qr »,
+//    « button », « reply » — POST interactif DIRECT sans repli, pour
+//    identifier la forme que l'API Zernio accepte et livre réellement
+//    (lecture via /api/whatsapp/zernio/inbox juste après).
 //
-// POST { phone?: string } — sans téléphone : la session sandbox ACTIVE
-// du compte est utilisée (phoneE164 digits). Réponse { ok, phone,
-// conversationId, note } ; non configuré → { ok:false, error } 503.
+// POST { phone?: string, variant?: "quick_reply"|"cta_url"|"typeless"|
+//        "cta_qr"|"button"|"reply" } — sans téléphone : session sandbox
+// ACTIVE du compte. Réponse { ok, phone, conversationId, variant, note } ;
+// non configuré → { ok:false, error } 503.
 // ============================================================
 
 import { z } from "zod";
@@ -21,10 +27,13 @@ import {
   isSendConfigured,
   listSandboxSessions,
   sendZernioTestCarousel,
+  type CarouselProbeVariant,
 } from "@/lib/server/whatsapp/zernio";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+const VARIANTS: CarouselProbeVariant[] = ["quick_reply", "cta_url", "typeless", "cta_qr", "button", "reply"];
 
 const bodySchema = z.object({
   phone: z
@@ -33,11 +42,16 @@ const bodySchema = z.object({
     .max(20)
     .regex(/^\+?[0-9][0-9\s-]{6,19}$/, "Numéro invalide (E.164 attendu, ex : +237612345678).")
     .optional(),
+  variant: z.enum(VARIANTS as [CarouselProbeVariant, ...CarouselProbeVariant[]]).optional(),
 });
 
 const TEST_NOTE =
   "Carousel de test envoyé (3 cartes : Sobre, Moderne, Créatif) — vérifiez le téléphone puis « Messages livrés » " +
   "pour voir ce que Zernio a réellement délivré (un refus carousel dégrade en liste : événement carousel-degraded dans le journal).";
+
+const PROBE_NOTE =
+  "Sonde envoyée (variante expérimentale, sans repli) — lisez « Messages livrés » : un type « carousel » prouve la " +
+  "forme acceptée ; un type « text » (ou une erreur ci-dessus) l’élimine.";
 
 export async function POST(request: Request): Promise<Response> {
   // Envoi WhatsApp RÉEL (3 images générées + POST Zernio) : garde-fou
@@ -88,7 +102,8 @@ export async function POST(request: Request): Promise<Response> {
     phone = activePhone;
   }
 
-  const result = await sendZernioTestCarousel(phone);
+  const variant: CarouselProbeVariant = parsed.data.variant ?? "quick_reply";
+  const result = await sendZernioTestCarousel(phone, variant);
   if (!result.ok) {
     return jsonError(result.error ?? "Carousel de test impossible.", 502);
   }
@@ -96,6 +111,7 @@ export async function POST(request: Request): Promise<Response> {
   return jsonOk({
     phone,
     conversationId: result.conversationId,
-    note: TEST_NOTE,
+    variant,
+    note: variant === "quick_reply" ? TEST_NOTE : PROBE_NOTE,
   });
 }
