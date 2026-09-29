@@ -23,6 +23,7 @@
 
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { db } from "@/lib/server/db";
+import { WA_CV_TEMPLATES } from "@/lib/wa-templates";
 import { logWEvent } from "./event-log";
 import type { WInMessage, WOutMessage } from "./messages";
 import { canonWaPhoneDigits } from "./phones";
@@ -1312,4 +1313,173 @@ export function verifyPaymentSignature(payload: string, signature: string | null
   } catch {
     return false;
   }
+}
+
+// ------------------------------------------------------------
+// Inbox Zernio — messages TELS QUE LIVRÉS + carousel de test
+// (Task 36-c) : « voir ce que Zernio livre réellement ».
+// AJOUTS SEULS — aucune fonction existante ci-dessus n'est modifiée.
+// ------------------------------------------------------------
+
+/** Résultat brut (mais SANITISÉ côté route) de la lecture des messages
+ *  d'une conversation Zernio. `messages` = tableau brut de l'API (champs
+ *  défensifs à mapper par l'appelant) ou null en cas d'échec. */
+export interface ZernioInboxMessagesResult {
+  ok: boolean;
+  status: number;
+  messages: unknown[] | null;
+  error?: string;
+}
+
+/**
+ * GET /inbox/conversations/{id}/messages — messages TELS QUE LIVRÉS par
+ * Zernio (spec OpenAPI « List messages » : accountId OBLIGATOIRE en query,
+ * limit 1-100, sortOrder asc|desc). On demande `sortOrder=desc` + limit N
+ * (les N PLUS RÉCENTS — motif recommandé par la spec) puis on inverse
+ * localement → ordre chronologique naturel pour l'affichage.
+ * AUCUN logKind : cette lecture est actionnée par l'UI (bouton « Messages
+ * livrés ») et ne doit pas polluer WEventLog à chaque rafraîchissement.
+ */
+export async function fetchZernioInboxMessages(
+  conversationId: string,
+  limit = 25,
+): Promise<ZernioInboxMessagesResult> {
+  if (!isSendConfigured()) {
+    return { ok: false, status: 0, messages: null, error: "Envoi Zernio non configuré (clé API absente)." };
+  }
+  const id = conversationId.trim();
+  if (id === "") {
+    return { ok: false, status: 0, messages: null, error: "Identifiant de conversation absent." };
+  }
+  const { accountId } = await resolveAccountId();
+  if (accountId === null) {
+    return {
+      ok: false,
+      status: 0,
+      messages: null,
+      error: "Compte Zernio introuvable (accountId) — lecture de l'inbox impossible.",
+    };
+  }
+  const capped = Math.min(Math.max(Math.floor(limit), 1), 100);
+  const result = await zernioRequest(
+    `/inbox/conversations/${encodeURIComponent(id)}/messages` +
+      `?accountId=${encodeURIComponent(accountId)}&limit=${capped}&sortOrder=desc`,
+    { timeoutMs: 15_000 },
+  );
+  if (!result.ok) {
+    return { ok: false, status: result.status, messages: null, error: zernioError(result) };
+  }
+  const record = asRecord(result.data);
+  const messages = Array.isArray(record?.messages) ? record.messages : [];
+  // desc (N plus récents d'abord) → chronologique (plus ancien d'abord).
+  return { ok: true, status: result.status, messages: [...messages].reverse() };
+}
+
+/**
+ * Résout la conversation Zernio d'un téléphone : (1) cache process +
+ * persistance WUser (loadConversation — lecture seule, jamais de
+ * création), (2) sinon GET /inbox/conversations (brut — la réponse
+ * réelle porte `participantId` E.164 selon la spec OpenAPI ET/OR une
+ * liste `participants` selon les réponses historiques) et match sur le
+ * participant canonisé (règle Cameroun 8/9 chiffres incluse). La
+ * conversation trouvée est mémorisée (cache + WUser best effort) pour
+ * les lectures/envois suivants. Retourne null si introuvable.
+ */
+export async function resolveZernioConversationId(phone: string): Promise<string | null> {
+  const normalized = digitsOnly(phone);
+  if (normalized === "") return null;
+  const known = await loadConversation(normalized);
+  if (known !== null) return known;
+  const result = await zernioRequest("/inbox/conversations?limit=50&sortOrder=desc", { timeoutMs: 15_000 });
+  if (!result.ok) return null;
+  const record = asRecord(result.data);
+  const raw = Array.isArray(record?.data) ? record.data : [];
+  for (const entry of raw) {
+    const conversation = asRecord(entry);
+    if (conversation === null) continue;
+    const id = str(conversation.id) || str(conversation._id);
+    if (id === "") continue;
+    // Forme 1 (spec OpenAPI) : participantId (E.164, « + » toléré).
+    const participantId = digitsOnly(str(conversation.participantId));
+    // Forme 2 (réponses historiques) : participants[] d'objets {id} ou de chaînes.
+    const participants = Array.isArray(conversation.participants) ? conversation.participants : [];
+    const matched =
+      participantId === normalized ||
+      participants.some((participant) => {
+        const value = asRecord(participant);
+        const literal = typeof participant === "string" ? participant : "";
+        return digitsOnly(str(value?.id) || literal) === normalized;
+      });
+    if (matched) {
+      rememberConversation(normalized, id);
+      await persistConversation(normalized, id);
+      return id;
+    }
+  }
+  return null;
+}
+
+/**
+ * Envoie un carousel de TEST (3 cartes popular de la catégorie cv :
+ * sobre / moderne / creatif) au numéro donné, via sendToWhatsApp
+ * EXISTANT — résolution de conversation, absolutisation des URLs
+ * d'images et repli liste garanti restent à la charge de l'adaptateur
+ * (aucune logique dupliquée). Le résultat « réellement livré » se lit
+ * ensuite via fetchZernioInboxMessages ; un carousel refusé par Zernio
+ * a déjà dégradé en liste équivalente (événement carousel-degraded
+ * journalisé, lisible dans la carte Diagnostic).
+ */
+export async function sendZernioTestCarousel(
+  phone: string,
+): Promise<{ ok: boolean; conversationId: string | null; error?: string }> {
+  if (!isSendConfigured()) {
+    return { ok: false, conversationId: null, error: "Envoi Zernio non configuré (clé API absente)." };
+  }
+  const normalized = digitsOnly(phone);
+  if (normalized === "") {
+    return { ok: false, conversationId: null, error: "Numéro de téléphone invalide (chiffres attendus)." };
+  }
+  // 3 cartes popular de la catégorie cv — catalogue source unique
+  // (titre = name, description = listDescription, image carrée format=card).
+  const TEST_TEMPLATE_IDS = ["sobre", "moderne", "creatif"] as const;
+  const cards = TEST_TEMPLATE_IDS.flatMap((id) => {
+    const template = WA_CV_TEMPLATES.find((entry) => entry.id === id);
+    if (template === undefined) return [];
+    return [
+      {
+        id: `tpl_${template.id}`,
+        title: template.name,
+        description: template.listDescription,
+        imageUrl: `/api/whatsapp/template-preview?category=cv&template=${encodeURIComponent(template.id)}&format=card`,
+      },
+    ];
+  });
+  if (cards.length < 2) {
+    return {
+      ok: false,
+      conversationId: null,
+      error: "Catalogue de templates indisponible — carousel de test impossible.",
+    };
+  }
+  const message: WOutMessage = {
+    kind: "carousel",
+    text: "🎠 Test carousel CVDirect",
+    cards,
+    cardButtonLabel: "Choisir",
+  };
+  // « attempted » vaut 0 uniquement si l'envoi est IMPOSSIBLE (non
+  // configuré — déjà couvert — ou accountId introuvable) ; un carousel
+  // refusé en cours de route a déjà dégradé en liste (repli garanti).
+  const attempted = await sendToWhatsApp(normalized, [message]);
+  if (attempted === 0) {
+    return {
+      ok: false,
+      conversationId: null,
+      error: "Compte Zernio introuvable (accountId) — envoi impossible.",
+    };
+  }
+  // La conversation (connue ou créée par l'envoi) est maintenant en
+  // cache : on la retourne pour que l'UI puisse relire l'inbox aussitôt.
+  const conversationId = await loadConversation(normalized);
+  return { ok: true, conversationId };
 }

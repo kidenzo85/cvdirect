@@ -11,6 +11,12 @@
 // base Neon partagée local + production Vercel — badge d'origine).
 // Contrat : GET  /api/whatsapp/zernio/diagnostic (poll 20 s)
 //           POST /api/whatsapp/zernio/diagnostic {action:"test-webhook"}
+// AJOUT Task 36-c — carte « 🎠 Carousel live » :
+//           POST /api/whatsapp/zernio/test-carousel {phone?} (session
+//           sandbox active par défaut) + GET /api/whatsapp/zernio/inbox
+//           ?phone=<chiffres>&limit=25 → messages TELS QUE LIVRÉS par
+//           Zernio (badge type : carousel/list/buttons/…, direction,
+//           aperçu ≤120 car., statut de livraison sortant).
 // ============================================================
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -20,6 +26,8 @@ import {
   Bot,
   Check,
   CircleDashed,
+  GalleryHorizontal,
+  Inbox,
   Loader2,
   Phone,
   RefreshCw,
@@ -31,6 +39,7 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 
@@ -154,6 +163,166 @@ async function diagTest(): Promise<ApiResult<{ fired: true; note: string }>> {
 }
 
 // ------------------------------------------------------------
+// 🎠 Carousel live (Task 36-c) — types & fetch vers les 2 routes
+// ------------------------------------------------------------
+
+/** Réponse POST /api/whatsapp/zernio/test-carousel. */
+interface CarouselTestResponse {
+  phone: string;
+  conversationId: string | null;
+  note: string;
+}
+
+/** Message SANITISÉ de l'inbox Zernio (GET /api/whatsapp/zernio/inbox). */
+interface InboxMessage {
+  id: string;
+  direction: string;
+  type: string;
+  textPreview: string;
+  interactiveType?: string;
+  createdAt: string;
+  deliveryStatus?: string;
+}
+
+/** Réponse GET /api/whatsapp/zernio/inbox. */
+interface InboxResponse {
+  phone: string;
+  conversationId: string;
+  limit: number;
+  messages: InboxMessage[];
+}
+
+type InboxState =
+  | { status: "idle" }
+  | { status: "loading" }
+  | { status: "ready"; phone: string; conversationId: string; messages: InboxMessage[] }
+  | { status: "error"; error: string };
+
+async function readJson<T>(response: Response): Promise<T | null> {
+  try {
+    return (await response.json()) as T;
+  } catch {
+    // Corps non JSON : ignoré.
+    return null;
+  }
+}
+
+function fetchError(response: Response, body: { error?: unknown } | null): string {
+  return body && typeof body.error === "string" && body.error.length > 0
+    ? body.error
+    : response.statusText || `Erreur ${response.status}`;
+}
+
+/** POST test-carousel — phone vide : le serveur résout la session
+ *  sandbox ACTIVE (timeout long : génération des 3 images de cartes). */
+async function carouselTestPost(phone: string, timeoutMs = 30_000): Promise<ApiResult<CarouselTestResponse>> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch("/api/whatsapp/zernio/test-carousel", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(phone.trim() !== "" ? { phone: phone.trim() } : {}),
+      signal: controller.signal,
+    });
+    const body = await readJson<{
+      ok?: boolean;
+      error?: string;
+      phone?: string;
+      conversationId?: string | null;
+      note?: string;
+    }>(response);
+    if (!response.ok || body?.ok === false) {
+      return { ok: false, error: fetchError(response, body) };
+    }
+    return {
+      ok: true,
+      data: {
+        phone: typeof body?.phone === "string" ? body.phone : phone.trim(),
+        conversationId: typeof body?.conversationId === "string" ? body.conversationId : null,
+        note: typeof body?.note === "string" ? body.note : "",
+      },
+    };
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") {
+      return { ok: false, error: "Le serveur n'a pas répondu dans le délai imparti." };
+    }
+    return { ok: false, error: error instanceof Error ? error.message : "Erreur réseau inconnue." };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** GET inbox — messages livrés par Zernio pour un téléphone. */
+async function inboxGet(phone: string, timeoutMs = 25_000): Promise<ApiResult<InboxResponse>> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(
+      `/api/whatsapp/zernio/inbox?phone=${encodeURIComponent(phone.trim())}&limit=25`,
+      { credentials: "same-origin", signal: controller.signal },
+    );
+    const body = await readJson<{
+      ok?: boolean;
+      error?: string;
+      phone?: string;
+      conversationId?: string;
+      limit?: number;
+      messages?: InboxMessage[];
+    }>(response);
+    if (!response.ok || body?.ok === false) {
+      return { ok: false, error: fetchError(response, body) };
+    }
+    return {
+      ok: true,
+      data: {
+        phone: typeof body?.phone === "string" ? body.phone : phone.trim(),
+        conversationId: typeof body?.conversationId === "string" ? body.conversationId : "",
+        limit: typeof body?.limit === "number" ? body.limit : 25,
+        messages: Array.isArray(body?.messages) ? body.messages : [],
+      },
+    };
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") {
+      return { ok: false, error: "Le serveur n'a pas répondu dans le délai imparti." };
+    }
+    return { ok: false, error: error instanceof Error ? error.message : "Erreur réseau inconnue." };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Couleur du badge type : carousel = émeraude, interactifs (list,
+ *  buttons, cta_url, flow, list_reply…) = violet neutre, texte = muted. */
+const TYPE_BADGE_CLASSES: Record<string, string> = {
+  carousel: "bg-emerald-600/15 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300",
+  list: "bg-purple-600/10 text-purple-700 dark:bg-purple-400/15 dark:text-purple-300",
+  buttons: "bg-purple-600/10 text-purple-700 dark:bg-purple-400/15 dark:text-purple-300",
+  text: "bg-muted text-muted-foreground",
+  image: "bg-teal-600/10 text-teal-700 dark:bg-teal-400/15 dark:text-teal-300",
+  template: "bg-amber-600/10 text-amber-700 dark:bg-amber-400/15 dark:text-amber-300",
+  unknown: "bg-zinc-500/10 text-zinc-600 dark:bg-zinc-500/15 dark:text-zinc-300",
+};
+
+function messageTypeClass(type: string): string {
+  // Types interactifs non listés (cta_url, flow, list_reply, nfm_reply…)
+  // → violet neutre, même famille que list/buttons.
+  return (
+    TYPE_BADGE_CLASSES[type] ?? "bg-purple-600/10 text-purple-700 dark:bg-purple-400/15 dark:text-purple-300"
+  );
+}
+
+/** Couleur du badge statut de livraison (messages sortants). */
+function deliveryStatusClass(status: string): string {
+  if (status === "failed") return "bg-red-600/10 text-red-700 dark:bg-red-400/15 dark:text-red-400";
+  if (status === "read" || status === "delivered") {
+    return "bg-emerald-600/10 text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-300";
+  }
+  return "bg-muted text-muted-foreground";
+}
+
+// ------------------------------------------------------------
 // Icônes par maillon
 // ------------------------------------------------------------
 
@@ -205,6 +374,260 @@ function formatDay(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
   return date.toLocaleDateString("fr-FR", { day: "2-digit", month: "2-digit" });
+}
+
+// ------------------------------------------------------------
+// 🎠 Carousel live (Task 36-c) — carte « preuve par les messages livrés »
+// ------------------------------------------------------------
+
+function CarouselLiveSection({
+  sendConfigured,
+  sessionPhone,
+}: {
+  sendConfigured: boolean;
+  sessionPhone: string;
+}) {
+  const [phoneInput, setPhoneInput] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  const [inbox, setInbox] = useState<InboxState>({ status: "idle" });
+  const mounted = useRef(true);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  // Numéro affiché : saisie utilisateur prioritaire, sinon pré-remplissage
+  // par la session sandbox ACTIVE du panneau (VALEUR DÉRIVÉE — suit le
+  // poll 20 s sans effet ni cascade de rendus, sans écraser une saisie).
+  const phone = phoneInput ?? sessionPhone;
+
+  const loadInbox = useCallback(
+    async (targetPhone?: string) => {
+      const target = (targetPhone ?? phone).trim();
+      if (target === "") {
+        toast.error("Numéro requis", {
+          description:
+            "Renseignez le numéro WhatsApp à inspecter (chiffres, ex : 237675864448) — ou envoyez d'abord un carousel de test.",
+        });
+        return;
+      }
+      setInbox({ status: "loading" });
+      const result = await inboxGet(target);
+      if (!mounted.current) return;
+      if (result.ok) {
+        setInbox({
+          status: "ready",
+          phone: result.data.phone,
+          conversationId: result.data.conversationId,
+          messages: result.data.messages,
+        });
+      } else {
+        setInbox({ status: "error", error: result.error });
+      }
+    },
+    [phone],
+  );
+
+  const handleSendTest = useCallback(async () => {
+    if (sending) return;
+    setSending(true);
+    const result = await carouselTestPost(phone);
+    if (result.ok) {
+      // Le numéro canonique résolu par le serveur remplace la saisie
+      // (session sandbox active si le champ était vide).
+      if (result.data.phone !== "") setPhoneInput(result.data.phone);
+      toast.success("Carousel de test envoyé 🎠", { description: result.data.note });
+      // Les messages livrés apparaissent côté Zernio sous ~2-5 s : double
+      // lecture différée pour capturer le résultat réellement délivré.
+      setTimeout(() => void loadInbox(result.data.phone), 2_500);
+      setTimeout(() => void loadInbox(result.data.phone), 7_000);
+    } else {
+      toast.error("Carousel de test impossible", { description: result.error });
+    }
+    if (mounted.current) setSending(false);
+  }, [loadInbox, phone, sending]);
+
+  if (!sendConfigured) {
+    return (
+      <div className="flex flex-col gap-2">
+        <p className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+          <GalleryHorizontal className="size-3.5" aria-hidden="true" />
+          Carousel live
+        </p>
+        <p className="rounded-lg border border-dashed border-border p-3 text-xs leading-relaxed text-muted-foreground">
+          Envoi Zernio non configuré (clé API absente) — impossible d&apos;envoyer le carousel de test ou de
+          lire les messages livrés depuis ce déploiement. La production configurée (Vercel) exécutera
+          ces vérifications pour de vrai.
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-col gap-2">
+      <p className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+        <GalleryHorizontal className="size-3.5" aria-hidden="true" />
+        Carousel live — preuve par les messages livrés
+      </p>
+      <p className="text-xs leading-relaxed text-muted-foreground">
+        Le journal prouve les carrousels <em>émis</em> ; ici, ce que Zernio a <em>réellement livré</em> :
+        badge « carousel » = livré natif, « list »/« text » = repli dégradé, statut « failed » = rejet.
+      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        <label className="sr-only" htmlFor="carousel-live-phone">
+          Numéro WhatsApp de la conversation à inspecter
+        </label>
+        <Input
+          id="carousel-live-phone"
+          type="tel"
+          inputMode="tel"
+          autoComplete="off"
+          value={phone}
+          placeholder="237675864448"
+          className="h-9 w-44 font-mono text-xs"
+          onChange={(event) => {
+            setPhoneInput(event.target.value);
+          }}
+        />
+        {sessionPhone !== "" ? (
+          <span
+            className="text-[11px] text-muted-foreground"
+            title={`Session sandbox active : ${sessionPhone}`}
+          >
+            session active : {sessionPhone}
+          </span>
+        ) : null}
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="h-9 cursor-pointer gap-1.5"
+          onClick={() => void handleSendTest()}
+          disabled={sending}
+          aria-label="Envoyer un carousel de test WhatsApp (3 cartes)"
+        >
+          {sending ? (
+            <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+          ) : (
+            <Send className="size-3.5" aria-hidden="true" />
+          )}
+          Envoyer un carousel de test
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="h-9 cursor-pointer gap-1.5"
+          onClick={() => void loadInbox()}
+          disabled={inbox.status === "loading"}
+          aria-label="Lire les messages livrés par Zernio pour ce numéro"
+        >
+          {inbox.status === "loading" ? (
+            <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+          ) : (
+            <Inbox className="size-3.5" aria-hidden="true" />
+          )}
+          Messages livrés
+        </Button>
+      </div>
+
+      {inbox.status === "loading" ? (
+        <p className="flex items-center gap-2 text-xs text-muted-foreground" role="status">
+          <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+          Lecture des messages livrés par Zernio…
+        </p>
+      ) : inbox.status === "error" ? (
+        <p className="flex items-start gap-2 rounded-lg border border-dashed border-border p-3 text-xs leading-relaxed text-red-700 dark:text-red-400">
+          <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+          {inbox.error}
+        </p>
+      ) : inbox.status === "ready" ? (
+        inbox.messages.length === 0 ? (
+          <p className="rounded-lg border border-dashed border-border p-3 text-xs leading-relaxed text-muted-foreground">
+            Conversation trouvée mais aucun message livré pour l&apos;instant — envoyez d&apos;abord un
+            carousel de test, puis relisez.
+          </p>
+        ) : (
+          <div className="flex flex-col gap-1.5">
+            <p className="text-[11px] text-muted-foreground">
+              {inbox.messages.length} message(s) · les 25 plus récents · conversation{" "}
+              <span className="font-mono">{inbox.conversationId.slice(0, 12)}</span>… · {inbox.phone}{" "}
+              · <span aria-hidden="true">→</span> bot, <span aria-hidden="true">←</span> téléphone
+            </p>
+            <ol
+              className="scrollbar-slim flex max-h-96 flex-col gap-1 overflow-y-auto pr-1 text-xs"
+              aria-label="Messages livrés par Zernio (chronologique)"
+            >
+              {inbox.messages.map((message) => (
+                <li
+                  key={message.id}
+                  className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 rounded-md bg-muted/40 px-2.5 py-1.5"
+                >
+                  <span
+                    className="font-mono text-[10px] text-muted-foreground"
+                    title={new Date(message.createdAt).toLocaleString("fr-FR")}
+                  >
+                    {formatDay(message.createdAt)} {formatClock(message.createdAt)}
+                  </span>
+                  <span
+                    className={cn(
+                      "font-semibold",
+                      message.direction === "outgoing"
+                        ? "text-emerald-700 dark:text-emerald-300"
+                        : "text-muted-foreground",
+                    )}
+                    title={
+                      message.direction === "outgoing"
+                        ? "Sortant (bot → téléphone)"
+                        : "Entrant (téléphone → bot)"
+                    }
+                    aria-label={message.direction === "outgoing" ? "sortant" : "entrant"}
+                  >
+                    {message.direction === "outgoing" ? "→" : "←"}
+                  </span>
+                  <span
+                    className={cn(
+                      "rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase",
+                      messageTypeClass(message.type),
+                    )}
+                    title={
+                      message.interactiveType !== undefined
+                        ? `Type interactif : ${message.interactiveType}`
+                        : `Type : ${message.type}`
+                    }
+                  >
+                    {message.type}
+                  </span>
+                  <span className="min-w-0 flex-1 text-[11px] leading-snug break-words text-foreground/90">
+                    {message.textPreview !== "" ? message.textPreview : "—"}
+                  </span>
+                  {message.deliveryStatus ? (
+                    <span
+                      className={cn(
+                        "rounded px-1.5 py-0.5 text-[10px] font-medium",
+                        deliveryStatusClass(message.deliveryStatus),
+                      )}
+                      title="Statut de livraison (messages sortants uniquement)"
+                    >
+                      {message.deliveryStatus}
+                    </span>
+                  ) : null}
+                </li>
+              ))}
+            </ol>
+          </div>
+        )
+      ) : (
+        <p className="rounded-lg border border-dashed border-border p-3 text-xs leading-relaxed text-muted-foreground">
+          Cliquez « Messages livrés » pour lire la conversation Zernio de ce numéro — la réponse tranche
+          définitivement : carousel natif livré, ou repli liste silencieux.
+        </p>
+      )}
+    </div>
+  );
 }
 
 // ------------------------------------------------------------
@@ -472,6 +895,12 @@ export function ChainDiagnosticPanel() {
               </ol>
             )}
           </div>
+
+          {/* ---- 🎠 Carousel live (Task 36-c) — preuve par les messages livrés ---- */}
+          <CarouselLiveSection
+            sendConfigured={data.sendConfigured}
+            sessionPhone={data.session?.status === "active" ? data.session.phoneE164 : ""}
+          />
         </>
       ) : null}
     </section>

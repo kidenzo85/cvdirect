@@ -81,11 +81,11 @@ export const BOT_STRINGS = {
   },
   "welcome.listTitle": { fr: "Nos services", en: "Our services", es: "Nuestros servicios", pt: "Nossos serviços", it: "I nostri servizi", de: "Unsere Leistungen", ar: "خدماتنا" },
   "welcome.opt.cv": { fr: "📄 Créer un CV", en: "📄 Create a CV", es: "📄 Crear un CV", pt: "📄 Criar um currículo", it: "📄 Crea un CV", de: "📄 Lebenslauf erstellen", ar: "📄 إنشاء سيرة ذاتية" },
-  "welcome.opt.cv.desc": { fr: "24 modèles — {{price}} {{currency}}", en: "24 templates — {{price}} {{currency}}", es: "24 plantillas — {{price}} {{currency}}", pt: "24 modelos — {{price}} {{currency}}", it: "24 modelli — {{price}} {{currency}}", de: "24 Vorlagen — {{price}} {{currency}}", ar: "24 قالبًا — {{price}} {{currency}}" },
+  "welcome.opt.cv.desc": { fr: "{{count}} modèles — {{price}} {{currency}}", en: "{{count}} templates — {{price}} {{currency}}", es: "{{count}} plantillas — {{price}} {{currency}}", pt: "{{count}} modelos — {{price}} {{currency}}", it: "{{count}} modelli — {{price}} {{currency}}", de: "{{count}} Vorlagen — {{price}} {{currency}}", ar: "{{count}} قوالب — {{price}} {{currency}}" },
   "welcome.opt.letter": { fr: "✉️ Lettre de motivation", en: "✉️ Cover letter", es: "✉️ Carta de presentación", pt: "✉️ Carta de apresentação", it: "✉️ Lettera motivazionale", de: "✉️ Anschreiben", ar: "✉️ رسالة تعريفية" },
-  "welcome.opt.letter.desc": { fr: "12 modèles — {{price}} {{currency}}", en: "12 templates — {{price}} {{currency}}", es: "12 plantillas — {{price}} {{currency}}", pt: "12 modelos — {{price}} {{currency}}", it: "12 modelli — {{price}} {{currency}}", de: "12 Vorlagen — {{price}} {{currency}}", ar: "12 قالبًا — {{price}} {{currency}}" },
+  "welcome.opt.letter.desc": { fr: "{{count}} modèles — {{price}} {{currency}}", en: "{{count}} templates — {{price}} {{currency}}", es: "{{count}} plantillas — {{price}} {{currency}}", pt: "{{count}} modelos — {{price}} {{currency}}", it: "{{count}} modelli — {{price}} {{currency}}", de: "{{count}} Vorlagen — {{price}} {{currency}}", ar: "{{count}} قوالب — {{price}} {{currency}}" },
   "welcome.opt.demande": { fr: "📝 Demande d'emploi", en: "📝 Job application", es: "📝 Solicitud de empleo", pt: "📝 Pedido de emprego", it: "📝 Domanda di assunzione", de: "📝 Stellengesuch", ar: "📝 طلب عمل" },
-  "welcome.opt.demande.desc": { fr: "10 modèles — {{price}} {{currency}}", en: "10 templates — {{price}} {{currency}}", es: "10 plantillas — {{price}} {{currency}}", pt: "10 modelos — {{price}} {{currency}}", it: "10 modelli — {{price}} {{currency}}", de: "10 Vorlagen — {{price}} {{currency}}", ar: "10 قوالب — {{price}} {{currency}}" },
+  "welcome.opt.demande.desc": { fr: "{{count}} modèles — {{price}} {{currency}}", en: "{{count}} templates — {{price}} {{currency}}", es: "{{count}} plantillas — {{price}} {{currency}}", pt: "{{count}} modelos — {{price}} {{currency}}", it: "{{count}} modelli — {{price}} {{currency}}", de: "{{count}} Vorlagen — {{price}} {{currency}}", ar: "{{count}} قوالب — {{price}} {{currency}}" },
   "welcome.opt.pack": { fr: "🤝 CV + Lettre", en: "🤝 CV + Letter", es: "🤝 CV + Carta", pt: "🤝 CV + Carta", it: "🤝 CV + Lettera", de: "🤝 CV + Anschreiben", ar: "🤝 سيرة + رسالة" },
   "welcome.opt.pack.desc": { fr: "Pack 2 documents — {{price}} {{currency}}", en: "2-document pack — {{price}} {{currency}}", es: "Pack de 2 documentos — {{price}} {{currency}}", pt: "Pacote de 2 documentos — {{price}} {{currency}}", it: "Pacchetto 2 documenti — {{price}} {{currency}}", de: "2-Dokumente-Paket — {{price}} {{currency}}", ar: "باقة مستندين — {{price}} {{currency}}" },
   "welcome.opt.affiliation": { fr: "👥 Affiliation", en: "👥 Referral program", es: "👥 Afiliación", pt: "👥 Indicação", it: "👥 Affiliazione", de: "👥 Empfehlungsprogramm", ar: "👥 برنامج الإحالة" },
@@ -217,6 +217,47 @@ export const BOT_STRINGS = {
     it: "Descrivi il tuo percorso in UN messaggio: formazione, esperienze, competenze, contatti.\n🎙️ Puoi inviare anche vocali.",
     de: "Beschreiben Sie Ihren Werdegang in EINER Nachricht: Ausbildung, Erfahrung, Fähigkeiten, Kontakte.\n🎙️ Sprachnachrichten gehen auch.",
     ar: "صِف مسيرتك في رسالة واحدة: التعليم، الخبرات، المهارات، بيانات التواصل.\n🎙️ يمكنك الإرسال الصوتي أيضًا.",
+  },
+
+  // ----------------------------------------------------------
+  // Boucle IA de complétude (Task 37) — une question ultra-courte
+  // par champ critique manquant, évaluée après CHAQUE réponse.
+  // ----------------------------------------------------------
+  "cvMissing.career": {
+    fr: "Vos expériences ou formations ? 🎙️",
+    en: "Your experience or education? 🎙️",
+    es: "¿Tu experiencia o formación? 🎙️",
+    pt: "Sua experiência ou formação? 🎙️",
+    it: "Le tue esperienze o formazione? 🎙️",
+    de: "Ihre Erfahrung oder Ausbildung? 🎙️",
+    ar: "خبراتك أو تعليمك؟ 🎙️",
+  },
+  "cvMissing.name": {
+    fr: "Votre nom complet ? 🎙️",
+    en: "Your full name? 🎙️",
+    es: "¿Tu nombre completo? 🎙️",
+    pt: "Seu nome completo? 🎙️",
+    it: "Il tuo nome completo? 🎙️",
+    de: "Ihr vollständiger Name? 🎙️",
+    ar: "ما اسمك الكامل؟ 🎙️",
+  },
+  "cvMissing.contact": {
+    fr: "Un contact (téléphone ou email) ? 🎙️",
+    en: "A contact (phone or email)? 🎙️",
+    es: "¿Un contacto (teléfono o email)? 🎙️",
+    pt: "Um contato (telefone ou email)? 🎙️",
+    it: "Un contatto (telefono o email)? 🎙️",
+    de: "Ein Kontakt (Telefon oder E-Mail)? 🎙️",
+    ar: "وسيلة تواصل (هاتف أو بريد)؟ 🎙️",
+  },
+  "cvMissing.jobTitle": {
+    fr: "Votre métier ou poste visé ? 🎙️",
+    en: "Your job or target role? 🎙️",
+    es: "¿Tu profesión o puesto deseado? 🎙️",
+    pt: "Sua profissão ou cargo desejado? 🎙️",
+    it: "La tua professione o ruolo desiderato? 🎙️",
+    de: "Ihr Beruf oder Wunschposition? 🎙️",
+    ar: "مهنتك أو الوظيفة المستهدفة؟ 🎙️",
   },
   "cvPhoto.prompt": {
     fr: "📸 Envoyez la photo de votre CV.",
@@ -519,14 +560,16 @@ export const BOT_STRINGS = {
     de: "Ihr Entwurf ist nicht mehr im Speicher 🙏 Tippen Sie „Menü“, um das Stellengesuch neu zu beginnen.",
     ar: "لم تعد مسودتك في ذاكرتي 🙏 اكتب « القائمة » لبدء طلب العمل من جديد.",
   },
-  "draft.err": {
-    fr: "La rédaction a échoué 🙏 Choisissez à nouveau le ton pour relancer, ou tapez « menu ».",
-    en: "Writing failed 🙏 Choose the tone again to retry, or type “menu”.",
-    es: "La redacción falló 🙏 Elige de nuevo el tono para reintentarlo, o escribe « menú ».",
-    pt: "A redação falhou 🙏 Escolha novamente o tom para tentar de novo, ou digite « menu ».",
-    it: "La scrittura non è riuscita 🙏 Scegli di nuovo il tono per riprovare, oppure digita « menu ».",
-    de: "Die Texterstellung ist fehlgeschlagen 🙏 Wählen Sie den Ton erneut, um es noch einmal zu versuchen, oder tippen Sie „Menü“.",
-    ar: "فشلت كتابة النص 🙏 اختر النبرة مجددًا لإعادة المحاولة، أو اكتب « القائمة ».",
+  // Task 37-b : échec de rédaction — le ton est conservé, ce message
+  // accompagne les boutons « 🔄 Régénérer » / « 🎵 Ajuster le ton ».
+  "draft.err.retry": {
+    fr: "La rédaction a échoué 🙏 Réessayez :",
+    en: "Writing failed 🙏 Try again:",
+    es: "La redacción falló 🙏 Reinténtalo:",
+    pt: "A redação falhou 🙏 Tente novamente:",
+    it: "La scrittura non è riuscita 🙏 Riprova:",
+    de: "Die Texterstellung ist fehlgeschlagen 🙏 Versuchen Sie es erneut:",
+    ar: "فشلت كتابة النص 🙏 أعد المحاولة:",
   },
 
   // ----------------------------------------------------------

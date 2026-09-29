@@ -46,6 +46,7 @@ import {
   waTemplatesByCategory,
   type WTemplateCategory,
 } from "@/lib/wa-templates";
+import { activeTemplatesByCategory, templateCounts } from "./template-flags";
 import { consumeSubscriptionQuota, getActiveSubscription, subscriptionRemaining } from "./subscriptions";
 import { attachReferral, generateReferralCode, getAffiliateBalance, settleCommission } from "./referrals";
 import { issueMagicLink } from "./magic-links";
@@ -59,6 +60,7 @@ import {
   resolveSessionLang,
   t,
   type BotLang,
+  type BotMessageKey,
 } from "./i18n";
 
 // ------------------------------------------------------------
@@ -415,6 +417,13 @@ interface EngineContext {
   /** Template du catalogue 34 (id du fichier wa-templates.ts). */
   template?: string;
   cv?: PartialCv;
+  /** Boucle IA de complétude (Task 37) : champs déjà demandés + échecs
+   *  d'extraction consécutifs à l'étape cv_missing — bornés pour ne
+   *  JAMAIS boucler sur la même question. */
+  smartFill?: {
+    asked: string[];
+    errors: number;
+  };
   lastDocId?: string;
   /** Document DRAFT créé pour porter la photo (la photo ne vit JAMAIS dans le contexte — plafond 200 Ko). */
   draftDocId?: string;
@@ -533,6 +542,20 @@ export function readContext(raw: Prisma.JsonValue): EngineContext {
     context.cv = partial;
   }
 
+  // Boucle IA de complétude (Task 37) — état borné lu défensivement.
+  const smartFill = value.smartFill;
+  if (smartFill !== null && typeof smartFill === "object" && !Array.isArray(smartFill)) {
+    const sf = smartFill as Record<string, unknown>;
+    const asked = Array.isArray(sf.asked)
+      ? sf.asked.filter((item): item is string => typeof item === "string").slice(0, 6)
+      : [];
+    const errors =
+      typeof sf.errors === "number" && Number.isFinite(sf.errors)
+        ? Math.min(Math.max(Math.trunc(sf.errors), 0), 9)
+        : 0;
+    context.smartFill = { asked, errors };
+  }
+
   const letter = value.letter;
   if (letter !== null && typeof letter === "object" && !Array.isArray(letter)) {
     const l = letter as Record<string, unknown>;
@@ -633,7 +656,10 @@ function buttonsMessage(text: string, buttons: ReadonlyArray<{ id: string; label
   return { kind: "buttons", text: text.slice(0, 3500), buttons: buttons.slice(0, 3).map((b) => ({ ...b })) };
 }
 
-function welcomeMessages(settings: WhatsAppSettings, lang: BotLang): WOutMessage[] {
+async function welcomeMessages(settings: WhatsAppSettings, lang: BotLang): Promise<WOutMessage[]> {
+  // Task 36 : comptes ACTIFS par catégorie (tri de l'interface « Gestion
+  // des modèles ») — l'accueil annonce le nombre réellement proposé.
+  const counts = await templateCounts();
   return [
     {
       kind: "list",
@@ -646,17 +672,29 @@ function welcomeMessages(settings: WhatsAppSettings, lang: BotLang): WOutMessage
         {
           id: BUTTONS.menuCv,
           label: t(lang, "welcome.opt.cv"),
-          description: t(lang, "welcome.opt.cv.desc", { price: settings.cvPriceXaf, currency: settings.currency }),
+          description: t(lang, "welcome.opt.cv.desc", {
+            count: counts.cv.active,
+            price: settings.cvPriceXaf,
+            currency: settings.currency,
+          }),
         },
         {
           id: BUTTONS.menuLetter,
           label: t(lang, "welcome.opt.letter"),
-          description: t(lang, "welcome.opt.letter.desc", { price: settings.letterPriceXaf, currency: settings.currency }),
+          description: t(lang, "welcome.opt.letter.desc", {
+            count: counts.lettre.active,
+            price: settings.letterPriceXaf,
+            currency: settings.currency,
+          }),
         },
         {
           id: BUTTONS.menuDemande,
           label: t(lang, "welcome.opt.demande"),
-          description: t(lang, "welcome.opt.demande.desc", { price: settings.demandePriceXaf, currency: settings.currency }),
+          description: t(lang, "welcome.opt.demande.desc", {
+            count: counts.demande.active,
+            price: settings.demandePriceXaf,
+            currency: settings.currency,
+          }),
         },
         {
           id: BUTTONS.menuPack,
@@ -688,7 +726,11 @@ function welcomeMessages(settings: WhatsAppSettings, lang: BotLang): WOutMessage
  *  ou rejet HTTP → liste équivalente) : le moteur n'envoie volontairement
  *  plus NI grille PNG NI message list ici. */
 async function templateGalleryMessages(category: WTemplateCategory, lang: BotLang): Promise<WOutMessage[]> {
-  const templates = waTemplatesByCategory(category);
+  // Task 36 : ne proposer QUE les modèles ACTIFS (tri de l'interface
+  // « Gestion des modèles » — WSetting templateFlags). Fail-open +
+  // garde-fou ≥ 2 actifs gérés dans template-flags.ts : cette galerie
+  // ne peut jamais être vide ni casser le minimum de cartes d'un carousel.
+  const templates = await activeTemplatesByCategory(category);
   const messages: WOutMessage[] = [];
   const chunkSize = 6;
   const chunks: (typeof templates)[] = [];
@@ -1215,7 +1257,103 @@ function mergeExtracted(context: EngineContext, extracted: ExtractedCv): void {
   };
 }
 
-// (Message d'échec d'extraction : t(lang, "extract.error") — voir dispatch.)
+// ------------------------------------------------------------
+// Boucle IA de complétude (Task 37) — « l'IA évalue ce qui a été
+// fourni et demande uniquement ce qui manque »
+// ------------------------------------------------------------
+// Après CHAQUE extraction (texte libre, vocal, photo, PDF), le moteur
+// évalue les champs critiques du CV et pose UNE question ultra-courte
+// ciblée sur le premier manquant (jamais demandé). La réponse est
+// re-extraite/fusionnée puis ré-évaluée — jusqu'à suffrance (3 champs
+// différents max) ou complétude → confirmation récapitulative.
+
+/** Champs évalués, par ordre d'importance pour un CV utilisable. */
+type CvMissingField = "career" | "name" | "contact" | "jobTitle";
+
+/** Nombre MAXIMAL de champs différents demandés par la boucle
+ *  (au-delà : confirmation avec les données disponibles — jamais
+ *  de questionnaire interminable). */
+const CV_SMART_FILL_MAX_ASKS = 3;
+
+/** Échecs d'extraction consécutifs tolérés à cv_missing avant de
+ *  retomber sur la confirmation (IA indisponible ≠ blocage). */
+const CV_SMART_FILL_MAX_ERRORS = 2;
+
+/** Champs critiques manquants (non déjà demandés), par ordre d'importance. */
+function evaluateCvMissing(cv: PartialCv, asked: string[]): CvMissingField[] {
+  const missing: CvMissingField[] = [];
+  const hasCareer = (cv.experiences?.length ?? 0) > 0 || (cv.education?.length ?? 0) > 0;
+  if (!hasCareer) missing.push("career");
+  if ((cv.fullName ?? "") === "") missing.push("name");
+  if ((cv.phone ?? "") === "" && (cv.email ?? "") === "") missing.push("contact");
+  if ((cv.jobTitle ?? "") === "") missing.push("jobTitle");
+  return missing.filter((field) => !asked.includes(field));
+}
+
+/** Résultat standard de confirmation du CV extrait (récap + boutons). */
+function cvConfirmResult(context: EngineContext, lang: BotLang): DispatchResult {
+  return {
+    step: "cv_confirm",
+    context,
+    messages: [
+      buttonsMessage(cvConfirmSummary(context.cv ?? {}, lang), [
+        { id: BUTTONS.cvConfirmOk, label: t(lang, "cvConfirm.btn.ok") },
+        { id: BUTTONS.cvConfirmEdit, label: t(lang, "cvConfirm.btn.edit") },
+      ]),
+    ],
+  };
+}
+
+/** Prochaine étape après une extraction réussie : question ciblée sur
+ *  le premier champ manquant, ou confirmation récapitulative. */
+function cvExtractionOutcome(context: EngineContext, lang: BotLang): DispatchResult {
+  const smartFill = context.smartFill ?? { asked: [], errors: 0 };
+  const missing = evaluateCvMissing(context.cv ?? {}, smartFill.asked);
+  if (missing.length === 0 || smartFill.asked.length >= CV_SMART_FILL_MAX_ASKS) {
+    // Boucle terminée (complet ou quota de questions atteint) — on
+    // repart proprement : plus de marquage résiduel au confirm.
+    context.smartFill = undefined;
+    return cvConfirmResult(context, lang);
+  }
+  const field = missing[0];
+  context.smartFill = { asked: [...smartFill.asked, field], errors: 0 };
+  return { step: "cv_missing", context, messages: [cvMissingPrompt(field, lang)] };
+}
+
+/** Question ultra-courte ciblée (le 🎙️ signale que le vocal marche). */
+function cvMissingPrompt(field: CvMissingField, lang: BotLang): WOutMessage {
+  const key: BotMessageKey =
+    field === "career"
+      ? "cvMissing.career"
+      : field === "name"
+        ? "cvMissing.name"
+        : field === "contact"
+          ? "cvMissing.contact"
+          : "cvMissing.jobTitle";
+  return textMessage(t(lang, key));
+}
+
+/** Avance la boucle (après réponse, « passer », ou échec d'extraction).
+ *  Échecs répétés → confirmation avec les données disponibles. */
+function advanceSmartFill(context: EngineContext, lang: BotLang): DispatchResult {
+  const smartFill = context.smartFill ?? { asked: [], errors: 0 };
+  if (smartFill.errors >= CV_SMART_FILL_MAX_ERRORS) {
+    context.smartFill = undefined;
+    return cvConfirmResult(context, lang);
+  }
+  return cvExtractionOutcome(context, lang);
+}
+
+/** Fusion + évaluation après réponse à cv_missing. */
+async function smartFillAbsorb(
+  context: EngineContext,
+  extracted: ExtractedCv,
+  lang: BotLang,
+): Promise<DispatchResult> {
+  mergeExtracted(context, extracted);
+  return cvExtractionOutcome(context, lang);
+}
+
 
 // ------------------------------------------------------------
 // Génération + pipeline preview / paiement / livraison
@@ -1515,10 +1653,10 @@ async function startPayment(
   intro?: string,
 ): Promise<WOutMessage[]> {
   const docId = context.lastDocId;
-  if (!docId) return welcomeMessages(settings, lang);
+  if (!docId) return await welcomeMessages(settings, lang);
 
   const doc = await db.wDocument.findUnique({ where: { id: docId } });
-  if (!doc || doc.pdfBase64 === "" || doc.userId !== user.id) return welcomeMessages(settings, lang);
+  if (!doc || doc.pdfBase64 === "" || doc.userId !== user.id) return await welcomeMessages(settings, lang);
 
   const amount =
     kind === "pack" ? settings.packPriceXaf : kind === "subscription" ? settings.subMonthlyPriceXaf : doc.priceAmount;
@@ -1768,7 +1906,7 @@ async function handleDocPay(
     return {
       step: "welcome",
       context: fresh,
-      messages: welcomeMessages(settings, lang),
+      messages: await welcomeMessages(settings, lang),
     };
   }
 
@@ -1790,7 +1928,7 @@ async function handleDocPay(
       };
     }
   }
-  return { step: "welcome", context, messages: welcomeMessages(settings, lang) };
+  return { step: "welcome", context, messages: await welcomeMessages(settings, lang) };
 }
 
 // ------------------------------------------------------------
@@ -2103,7 +2241,7 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
     MENU_KEYWORDS.has(flat) ||
     action === BUTTONS.backMenu
   ) {
-    return { step: "welcome", context, messages: welcomeMessages(settings, lang) };
+    return { step: "welcome", context, messages: await welcomeMessages(settings, lang) };
   }
   if (
     flat === "affilie" ||
@@ -2168,7 +2306,7 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
     if (action === BUTTONS.gdprConfirm || flat === "oui" || flat === "confirmer" || flat === "yes" || flat === "confirm" || flat === "si" || flat === "sim" || flat === "ja" || flat === "نعم" || flat === "confirmar" || flat === "confermare" || flat === "bestatigen") {
       return { step: "welcome", context: {}, messages: [textMessage(t(lang, "gdpr.farewell"))], deleteUser: true };
     }
-    return { step: "welcome", context, messages: welcomeMessages(settings, lang) };
+    return { step: "welcome", context, messages: await welcomeMessages(settings, lang) };
   }
 
   // ---- Accueil ----
@@ -2214,7 +2352,7 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
     ) {
       return { step: "offers", context, messages: offersMessages(settings, lang) };
     }
-    return { step: "welcome", context, messages: welcomeMessages(settings, lang) };
+    return { step: "welcome", context, messages: await welcomeMessages(settings, lang) };
   }
 
   // ---- Offres tarifaires (pack 2 documents / forfait mensuel) ----
@@ -2250,26 +2388,61 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
     return { step: "cv_template", context, messages: await templateGalleryMessages("cv", lang) };
   }
 
+  // ---- Boucle IA de complétude (Task 37) ----
+  // Réponse à une question ciblée : texte (même court — un nom, un
+  // téléphone), vocal, photo ou PDF — tout est extrait/fusionné puis
+  // ré-évalué ; « passer » saute au champ suivant ; échecs répétés
+  // d'extraction → confirmation avec les données disponibles.
+  if (step === "cv_missing") {
+    if (SKIP_KEYWORDS.has(flat)) {
+      return advanceSmartFill(context, lang);
+    }
+    if (message.kind === "image" || message.kind === "document") {
+      try {
+        const extracted = await tryExtractCv(message, lang);
+        if (extracted) return smartFillAbsorb(context, extracted, lang);
+      } catch (error) {
+        console.error("[whatsapp/engine] extraction cv_missing (photo) impossible :", error);
+        context.smartFill = { ...(context.smartFill ?? { asked: [], errors: 0 }), errors: (context.smartFill?.errors ?? 0) + 1 };
+        return advanceSmartFill(context, lang);
+      }
+    }
+    if (voiceTranscript.length >= VOICE_DICTATION_MIN_CHARS) {
+      try {
+        const extracted = await extractCvFromVoiceText(voiceTranscript, lang);
+        if (hasAnyCvData(extracted)) return smartFillAbsorb(context, extracted, lang);
+      } catch (error) {
+        console.error("[whatsapp/engine] extraction cv_missing (vocal) impossible :", error);
+      }
+      // Échec vocal → la transcription suit le chemin texte ci-dessous.
+    }
+    if (text !== "") {
+      try {
+        const extracted = await extractCvFromText(text, lang);
+        if (hasAnyCvData(extracted)) return smartFillAbsorb(context, extracted, lang);
+      } catch (error) {
+        console.error("[whatsapp/engine] extraction cv_missing (texte) impossible :", error);
+      }
+      context.smartFill = { ...(context.smartFill ?? { asked: [], errors: 0 }), errors: (context.smartFill?.errors ?? 0) + 1 };
+      return advanceSmartFill(context, lang);
+    }
+    // Réponse vide (média illisible…) : même question, une fois encore —
+    // advanceSmartFill borne les répétitions via errors.
+    context.smartFill = { ...(context.smartFill ?? { asked: [], errors: 0 }), errors: (context.smartFill?.errors ?? 0) + 1 };
+    return advanceSmartFill(context, lang);
+  }
+
   if (step === "cv_mode" || step === "cv_identity") {
     // Dictée vocale (Task 23) : vocal suffisamment long → extraction IA
-    // dédiée (sublimation sans invention), même confirmation qu'une
-    // photo de CV. En dessous du seuil, le vocal a été substitué en
-    // texte et suit les branches normales ci-dessous.
+    // dédiée (sublimation sans invention). Task 37 : l'extraction mène
+    // à la BOUCLE DE COMPLÉTUDE (question ciblée sur le manquant) —
+    // plus directement à la confirmation.
     if (voiceTranscript.length >= VOICE_DICTATION_MIN_CHARS) {
       try {
         const extracted = await extractCvFromVoiceText(voiceTranscript, lang);
         if (hasAnyCvData(extracted)) {
           mergeExtracted(context, extracted);
-          return {
-            step: "cv_confirm",
-            context,
-            messages: [
-              buttonsMessage(cvConfirmSummary(context.cv ?? {}, lang), [
-                { id: BUTTONS.cvConfirmOk, label: t(lang, "cvConfirm.btn.ok") },
-                { id: BUTTONS.cvConfirmEdit, label: t(lang, "cvConfirm.btn.edit") },
-              ]),
-            ],
-          };
+          return cvExtractionOutcome(context, lang);
         }
       } catch (error) {
         console.error("[whatsapp/engine] extraction dictee vocale impossible :", error);
@@ -2277,22 +2450,13 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
       }
     }
 
-    // Photo / PDF reçu → extraction IA puis confirmation.
+    // Photo / PDF reçu → extraction IA puis boucle de complétude.
     if (message.kind === "image" || message.kind === "document") {
       try {
         const extracted = await tryExtractCv(message, lang);
         if (extracted) {
           mergeExtracted(context, extracted);
-          return {
-            step: "cv_confirm",
-            context,
-            messages: [
-              buttonsMessage(cvConfirmSummary(context.cv ?? {}, lang), [
-                { id: BUTTONS.cvConfirmOk, label: t(lang, "cvConfirm.btn.ok") },
-                { id: BUTTONS.cvConfirmEdit, label: t(lang, "cvConfirm.btn.edit") },
-              ]),
-            ],
-          };
+          return cvExtractionOutcome(context, lang);
         }
       } catch (error) {
         console.error("[whatsapp/engine] extraction CV impossible :", error);
@@ -2371,16 +2535,9 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
         const extracted = await extractCvFromText(text, lang);
         if (hasAnyCvData(extracted)) {
           mergeExtracted(context, extracted);
-          return {
-            step: "cv_confirm",
-            context,
-            messages: [
-              buttonsMessage(cvConfirmSummary(context.cv ?? {}, lang), [
-                { id: BUTTONS.cvConfirmOk, label: t(lang, "cvConfirm.btn.ok") },
-                { id: BUTTONS.cvConfirmEdit, label: t(lang, "cvConfirm.btn.edit") },
-              ]),
-            ],
-          };
+          // Task 37 : l'extraction mène à la boucle de complétude — la
+          // confirmation n'arrive qu'une fois le nécessaire réuni.
+          return cvExtractionOutcome(context, lang);
         }
       } catch (error) {
         console.error("[whatsapp/engine] extraction texte libre impossible :", error);
@@ -2453,7 +2610,15 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
       flat.includes("korrigieren") ||
       flat.includes("erganzen")
     ) {
-      return { step: "cv_identity", context, messages: [textMessage(t(lang, "cvIdentity.prompt"))] };
+      // Task 37 : « Compléter » relance la BOUCLE IA — une question
+      // ciblée par champ manquant. Rien de manquant (édition manuelle
+      // explicite) → formulaire détaillé historique en repli.
+      const missing = evaluateCvMissing(context.cv ?? {}, []);
+      if (missing.length === 0) {
+        return { step: "cv_identity", context, messages: [textMessage(t(lang, "cvIdentity.prompt"))] };
+      }
+      context.smartFill = { asked: [], errors: 0 };
+      return cvExtractionOutcome(context, lang);
     }
     return {
       step: "cv_confirm",
@@ -2855,7 +3020,21 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
   }
 
   // Étape inconnue (état corrompu) → retour accueil.
-  return { step: "welcome", context, messages: welcomeMessages(settings, lang) };
+  return { step: "welcome", context, messages: await welcomeMessages(settings, lang) };
+}
+
+/** Réessaie une opération IA UNE fois après un court délai (Task 37-b) :
+ *  le relais multi-fournisseurs épuise rarement ses deux tentatives de
+ *  suite — ce second essai évite le « La rédaction a échoué » observé
+ *  en production (3 échecs d'affilée sur le même parcours lettre). */
+async function withAiRetry<T>(operation: () => Promise<T>): Promise<T> {
+  try {
+    return await operation();
+  } catch (firstAttempt) {
+    console.error("[whatsapp/engine] tentative IA échouée — nouvelle tentative :", firstAttempt);
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    return operation();
+  }
 }
 
 /** Rédige (IA) le brouillon de demande d'emploi et renvoie l'étape de_draft. */
@@ -2868,15 +3047,17 @@ async function draftDemandeStep(user: WUser, context: EngineContext, lang: BotLa
 
   try {
     const identity = await findLatestCvIdentity(user.id);
-    const draft = await draftDemandeLetter({
-      position,
-      company: demande.company ?? "",
-      recipient: demande.recipient !== "" ? demande.recipient : undefined,
-      points: demande.points,
-      applicantName: identity?.fullName ?? (user.name !== "" ? user.name : undefined),
-      tone: demande.tone ?? "respectueux",
-      lang,
-    });
+    const draft = await withAiRetry(() =>
+      draftDemandeLetter({
+        position,
+        company: demande.company ?? "",
+        recipient: demande.recipient !== "" ? demande.recipient : undefined,
+        points: demande.points,
+        applicantName: identity?.fullName ?? (user.name !== "" ? user.name : undefined),
+        tone: demande.tone ?? "respectueux",
+        lang,
+      }),
+    );
     context.demande = { ...demande, draft };
     return {
       step: "de_draft",
@@ -2891,10 +3072,18 @@ async function draftDemandeStep(user: WUser, context: EngineContext, lang: BotLa
     };
   } catch (error) {
     console.error("[whatsapp/engine] redaction demande impossible :", error);
+    // Task 37-b : le ton est CONSERVÉ — « Réessayer » = un seul tap (le
+    // bouton Régénérer relance draftDemandeStep), plus de retour au choix
+    // du ton après chaque échec.
     return {
-      step: "de_tone",
+      step: "de_draft",
       context,
-      messages: [textMessage(t(lang, "draft.err"))],
+      messages: [
+        buttonsMessage(t(lang, "draft.err.retry"), [
+          { id: BUTTONS.deRegenerate, label: t(lang, "draft.btn.regenerate") },
+          { id: BUTTONS.deAdjustTone, label: t(lang, "draft.btn.adjust") },
+        ]),
+      ],
     };
   }
 }
@@ -2913,15 +3102,17 @@ async function draftLetterStep(user: WUser, context: EngineContext, lang: BotLan
       .slice(0, 10)
       .map((skill) => skill.name)
       .join(", ");
-    const draft = await draftCoverLetter({
-      jobTitle,
-      company: letter.company ?? "",
-      offer: letter.offer,
-      applicantName: identity?.fullName ?? (user.name !== "" ? user.name : undefined),
-      keySkills: keySkills !== "" ? keySkills : undefined,
-      tone: letter.tone ?? "professionnel",
-      lang,
-    });
+    const draft = await withAiRetry(() =>
+      draftCoverLetter({
+        jobTitle,
+        company: letter.company ?? "",
+        offer: letter.offer,
+        applicantName: identity?.fullName ?? (user.name !== "" ? user.name : undefined),
+        keySkills: keySkills !== "" ? keySkills : undefined,
+        tone: letter.tone ?? "professionnel",
+        lang,
+      }),
+    );
     context.letter = { ...letter, draft };
     return {
       step: "lt_draft",
@@ -2936,10 +3127,18 @@ async function draftLetterStep(user: WUser, context: EngineContext, lang: BotLan
     };
   } catch (error) {
     console.error("[whatsapp/engine] redaction lettre impossible :", error);
+    // Task 37-b : le ton est CONSERVÉ dans le contexte — « Réessayer » =
+    // un seul tap (bouton Régénérer → draftLetterStep), fini le retour
+    // systématique au choix du ton après chaque échec.
     return {
-      step: "lt_tone",
+      step: "lt_draft",
       context,
-      messages: [textMessage(t(lang, "draft.err"))],
+      messages: [
+        buttonsMessage(t(lang, "draft.err.retry"), [
+          { id: BUTTONS.ltRegenerate, label: t(lang, "draft.btn.regenerate") },
+          { id: BUTTONS.ltAdjustTone, label: t(lang, "draft.btn.adjust") },
+        ]),
+      ],
     };
   }
 }
