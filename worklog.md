@@ -2595,3 +2595,27 @@ Stage Summary:
 - Le simulateur rend les carousels du moteur 34-c2 de bout en bout : miroir de contrat (types.ts), détection transcript (buildBotBubble : cards → carousel avant liste/boutons) et bulle WhatsApp fidèle — cartes scrollables snap-x (w-44 mobile / w-52 desktop) à image carrée format=card avec placeholder pulse, titre/description clamps 2 lignes, bouton « Choisir » émeraude pleine largeur (payload tpl_<id>) et chevrons conditionnels ; responsive 390 px → desktop prouvé au DOM et visuellement, dark mode inclus, aucune régression (tsc 0, lint 0, dev.log propre).
 - Limite documentée : la QA browser a utilisé un mock réseau du transcript (DB sandbox purgée) — les images des cartes, elles, sont RÉELLES (route template-preview locale 200) ; le parcours complet moteur+DB sera rejouable en 35 une fois la DB rebranchée.
 - Prochaine étape : Task 35 (intégration, QA complète, déploiement Vercel — fix pdfjs 34-a + carousel rendu côté client).
+
+---
+Task ID: 35
+Agent: Z.ai Code (lead)
+Task: Intégration, déploiement et vérification production de la refonte UX (concision, carousel, aperçus remplis, pack CV+Lettre).
+
+Work Log:
+- REVUE CROISÉE des livrables des 5 agents (34-a/34-b/34-c1/34-c2/34-d) : ordre pack-avant-cv prouvé dans le dispatch welcome (engine.ts l.2176) ; galerie carousel 6 cartes/chunk avec URLs relatives format=card + cardButtonLabel localisé ; case "carousel" zernio.ts avec repli liste borné (récursion impossible list→carousel) + événement « carousel-degraded » avec erreur Zernio exacte sanctisée ; fulfillment pack → readContext docType "pack" → lt_offer prérempli (jobTitle/company du CV) + langue de session (state.lang) + clés journal idempotentes <txId>:letter ; readContext étendu au docType "pack" (sinon purge silencieuse par deliverPaidDocument).
+- VÉRIFICATIONS GLOBALES : bunx tsc --noEmit 0 erreur ; bun run lint 0 erreur (exit 0) ; dev server compile (GET / 200) ; simulateur local → erreur DB attendue (purge .env Task 29, documentée) → l'E2E moteur repose sur le probe mémoire de 34-c2 (40/40 PASS, vraie IA + vrais PDF) et le QA frontend de 34-d (mock transcript + images réelles).
+- QA NAVIGATEUR (agent-browser) : page / 200, onglet Bot WhatsApp + Simulateur présents, 0 erreur console nouvelle.
+- DÉPLOIEMENT : 6 commits poussés (3d1f301, 3533015, adf7b96, 3ed316f, 6a89be7 + 091f557) → rebuild Vercel.
+- VÉRIFICATION PRODUCTION (preuves fraîches post-déploiement) :
+  * GET / → 200 ;
+  * Aperçu individuel AVANT : erreur JSON 95 octets → APRÈS : PNG 446×631 98 373 octets (identique au local) — VLM : « aperçu de CV complet et structuré, Awa Ndiaye, expériences MTN/Orange, parfaitement lisible, loin d'être une page blanche » ;
+  * Carte carrée format=card → PNG 600×600 177 022 octets ;
+  * Grille composite → 228 525 octets (vs 8 399 avant) avec analyse pixel : cellules BLANCHES remplies (plus de gris « Indisponible »), 150 px sombres dans la zone label (noms dessinés), 58 px blancs dans les badges (numéros dessinés) — les fontes canvas sont enregistrées en lambda ;
+  * /api/documents → ok:true (Neon) ;
+  * Diagnostic → session sandbox ACTIVE (237675864448, activatedAt 2026-09-28T23:00Z — le fix Zernio 8/9 chiffres a bel et bien vécu), inbox 1 conversation, 107 livraisons, 0 événement carousel-degraded (aucun carousel encore déclenché par un utilisateur réel).
+- LIMITE ASSUMÉE (documentée pour l'utilisateur) : la forme exacte du payload carousel Zernio (cartes type quick_reply + action.parameters) suit la spec OpenAPI mais n'a jamais été prouvée en live — le repli liste garanti + l'événement « carousel-degraded » (lisible dans la carte Diagnostic, origine Vercel) permettent d'itérer sans attendre : si le premier test réel du téléphone montre une dégradation, l'erreur exacte Zernio sera visible et le payload corrigé en une itération.
+
+Stage Summary:
+- REFONTE UX COMPLÈTEMENT DÉPLOYÉE ET VÉRIFIÉE EN PROD : (1) messages ultra-concis (accueil « Que souhaitez-vous créer ? 👋 » + 4 options, prompts 1-2 lignes, hints 🎙️, prix précis au bon moment) ; (2) galeries en carousels WhatsApp natifs (2-10 cartes image + bouton Choisir, repli liste garanti) ; (3) « modèles vierges » CORRIGÉS — cause racine double (fontes non tracées dans le lambda + worker pdfjs + aucune police canvas Vercel) → aperçus riches vérifiés par VLM et analyse pixel en production ; (4) option d'accueil « 🤝 CV + Lettre » : pack 3 000 XAF → CV livré → lettre OFFERTE automatique (lt_offer prérempli, packCredits → gratuite).
+- Le simulateur web rend les carousels (cartes scroll-snap, images format=card, boutons) — QA desktop/mobile/dark.
+- Prochaine action utilisateur : test réel sur le téléphone (session sandbox active) — envoyer « menu » puis choisir une création ; si une liste apparaît au lieu du carousel, consulter la carte Diagnostic (événement carousel-degraded avec l'erreur Zernio exacte) et me la rapporter pour itération du payload.
