@@ -129,14 +129,20 @@ function buildUserBubble(entry: WhatsAppTranscriptEntry): UserBubbleData {
 function buildBotBubble(entry: WhatsAppTranscriptEntry): BotBubbleData {
   const body = entry.body ?? {};
   if (entry.direction !== "out") return EMPTY_BOT;
+  // Carousel AVANT tout : une galerie de cartes prime sur la liste et
+  // les boutons (le moteur n'émet d'ailleurs plus de repli liste —
+  // seul l'adaptateur Zernio dégrade, jamais le journal).
   // Les listes WhatsApp du moteur portent AUSSI un bouton « back_menu » :
   // la richesse « liste » prime sur « boutons » pour le rendu.
-  const rawKind = body.listOptions?.length
-    ? "list"
-    : body.buttons?.length
-      ? "buttons"
-      : entry.kind;
+  const rawKind = body.cards?.length
+    ? "carousel"
+    : body.listOptions?.length
+      ? "list"
+      : body.buttons?.length
+        ? "buttons"
+        : entry.kind;
   const kind: BotBubbleData["kind"] =
+    rawKind === "carousel" ||
     rawKind === "buttons" ||
     rawKind === "list" ||
     rawKind === "image" ||
@@ -150,6 +156,8 @@ function buildBotBubble(entry: WhatsAppTranscriptEntry): BotBubbleData {
     buttons: body.buttons,
     listTitle: body.listTitle,
     listOptions: body.listOptions,
+    cards: body.cards,
+    cardButtonLabel: body.cardButtonLabel,
     imageBase64: body.imageBase64,
     imageMime: body.imageMime,
     imageCaption: body.imageCaption,

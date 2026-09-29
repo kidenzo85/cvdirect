@@ -189,13 +189,26 @@ export interface WhatsAppListOption {
   accentHex?: string;
 }
 
+/** Carte d'un carousel de modèles (kind "carousel"). */
+export interface WhatsAppCarouselCard {
+  /** Payload du bouton de carte (renvoyé au tap), ex : "tpl_sobre" */
+  id: string;
+  /** Nom du modèle */
+  title: string;
+  /** Description courte */
+  description?: string;
+  /** URL (relative) de l'image carrée de la carte */
+  imageUrl: string;
+}
+
 /**
  * Message sortant du bot — miroir exact de `WOutMessage`
  * (réponse de POST /api/whatsapp/simulate).
  */
 export interface WhatsAppOutMessage {
-  kind: "text" | "buttons" | "list" | "image" | "document" | "payment";
-  /** Corps du message / texte accompagnant les boutons ou la liste */
+  kind: "text" | "buttons" | "list" | "image" | "document" | "payment" | "carousel";
+  /** Corps du message / texte accompagnant les boutons, la liste
+   *  ou l'entête court du carousel */
   text?: string;
   /** Boutons interactifs (kind "buttons", maximum 3) */
   buttons?: WhatsAppButton[];
@@ -203,6 +216,10 @@ export interface WhatsAppOutMessage {
   listTitle?: string;
   /** Options de la liste (kind "list", max 10) */
   listOptions?: WhatsAppListOption[];
+  /** Cartes du carousel (kind "carousel", 2 à 10) */
+  cards?: WhatsAppCarouselCard[];
+  /** Libellé du bouton de chaque carte (kind "carousel"), ex : "Choisir" */
+  cardButtonLabel?: string;
   /** Image jointe (kind "image") — base64 sans préfixe data: */
   imageBase64?: string;
   imageMime?: string;
@@ -246,6 +263,10 @@ export interface WhatsAppJournalBody {
   paymentLabel?: string;
   paymentAmount?: number;
   paymentCurrency?: string;
+  /** Cartes d'un carousel envoyé (léger — URL relative, jamais de binaire). */
+  cards?: WhatsAppCarouselCard[];
+  /** Libellé du bouton des cartes, si fourni par le moteur (i18n). */
+  cardButtonLabel?: string;
 }
 
 /**

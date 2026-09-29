@@ -9,10 +9,12 @@
 // #005C4B (utilisateur) et fond de fenêtre côté simulateur.
 // ============================================================
 
-import { memo } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import {
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Download,
   FileText,
   Hand,
@@ -26,7 +28,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import type { WhatsAppButton, WhatsAppListOption } from "@/lib/types";
+import type { WhatsAppButton, WhatsAppCarouselCard, WhatsAppListOption } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import {
   chatTime,
@@ -43,11 +45,15 @@ import {
 
 /** Bulle du bot (sortante) — unifiée WOutMessage / journal. */
 export interface BotBubbleData {
-  kind: "text" | "buttons" | "list" | "image" | "document" | "payment";
+  kind: "text" | "buttons" | "list" | "image" | "document" | "payment" | "carousel";
   text?: string;
   buttons?: WhatsAppButton[];
   listTitle?: string;
   listOptions?: WhatsAppListOption[];
+  /** Cartes du carousel (kind "carousel") — images via URL relative. */
+  cards?: WhatsAppCarouselCard[];
+  /** Libellé du bouton de chaque carte (repli « Choisir »). */
+  cardButtonLabel?: string;
   imageBase64?: string;
   imageMime?: string;
   imageCaption?: string;
@@ -273,6 +279,165 @@ function ListBlock({
   );
 }
 
+// ------------------------------------------------------------
+// Carousel de modèles (kind "carousel") — Task 34-d
+// ------------------------------------------------------------
+
+/** Une carte du carousel : image carrée (aperçu format=card, URL
+ *  relative servie par /api/whatsapp/template-preview), titre,
+ *  description et bouton « Choisir » pleine largeur. */
+function CarouselCard({
+  card,
+  index,
+  buttonLabel,
+  onButtonClick,
+}: {
+  card: WhatsAppCarouselCard;
+  index: number;
+  buttonLabel?: string;
+  onButtonClick: ChatMessageProps["onButtonClick"];
+}) {
+  const [loaded, setLoaded] = useState(false);
+  return (
+    <motion.article
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      transition={{ duration: 0.22, delay: Math.min(index, 6) * 0.045, ease: "easeOut" }}
+      className="flex w-44 shrink-0 snap-start flex-col overflow-hidden rounded-xl border border-black/10 bg-white dark:border-white/10 dark:bg-[#202c33] sm:w-52"
+    >
+      {/* Placeholder pulse pendant le chargement de l'image (boîte
+          aspect-square STABLE : la mise en page ne saute jamais). */}
+      <div
+        className={cn(
+          "relative aspect-square w-full overflow-hidden rounded-t-xl bg-black/5 dark:bg-white/10",
+          !loaded && "animate-pulse",
+        )}
+      >
+        <img
+          src={card.imageUrl}
+          alt={`Modèle ${card.title}`}
+          className="aspect-square w-full rounded-t-xl object-cover"
+          loading="lazy"
+          decoding="async"
+          onLoad={() => setLoaded(true)}
+        />
+      </div>
+      <div className="flex min-w-0 flex-1 flex-col gap-1.5 p-2.5">
+        <p className="line-clamp-2 min-h-10 text-sm leading-snug font-semibold" title={card.title}>
+          {card.title}
+        </p>
+        {card.description ? (
+          <p className="line-clamp-2 min-h-8 text-xs leading-normal text-muted-foreground" title={card.description}>
+            {card.description}
+          </p>
+        ) : null}
+        <Button
+          type="button"
+          variant="outline"
+          className={cn(BUBBLE_ACTION_BUTTON, "mt-auto h-9 justify-center px-3 text-xs font-medium")}
+          onClick={() => onButtonClick(card.id, card.title)}
+          aria-label={`Choisir le modèle ${card.title}`}
+        >
+          {buttonLabel ?? "Choisir"}
+        </Button>
+      </div>
+    </motion.article>
+  );
+}
+
+/** Carousel WhatsApp : bande horizontale scrollable (scroll-snap) de
+ *  cartes modèle, chevrons discrets aux extrémités si débordement.
+ *  NB : le texte d'entête éventuel est DÉJÀ rendu par le paragraphe
+ *  générique de BotBubble (data.text) — jamais deux fois ; il sert
+ *  ici uniquement d'étiquette accessible de la région scrollable. */
+function CarouselBlock({
+  text,
+  cards,
+  cardButtonLabel,
+  onButtonClick,
+}: {
+  text?: string;
+  cards: WhatsAppCarouselCard[];
+  cardButtonLabel?: string;
+  onButtonClick: ChatMessageProps["onButtonClick"];
+}) {
+  const trackRef = useRef<HTMLDivElement>(null);
+  const [canLeft, setCanLeft] = useState(false);
+  const [canRight, setCanRight] = useState(false);
+
+  const updateArrows = useCallback(() => {
+    const track = trackRef.current;
+    if (!track) return;
+    setCanLeft(track.scrollLeft > 4);
+    setCanRight(track.scrollLeft + track.clientWidth < track.scrollWidth - 4);
+  }, []);
+
+  useEffect(() => {
+    const track = trackRef.current;
+    if (!track) return;
+    updateArrows();
+    track.addEventListener("scroll", updateArrows, { passive: true });
+    // Les images (boîtes à hauteur fixe) ne déplacent pas la largeur,
+    // mais le redimensionnement du panneau (mobile ↔ desktop) oui.
+    const observer = new ResizeObserver(updateArrows);
+    observer.observe(track);
+    return () => {
+      track.removeEventListener("scroll", updateArrows);
+      observer.disconnect();
+    };
+  }, [updateArrows, cards.length]);
+
+  /** Défile d'une carte (largeur réelle + gouttière de 12 px). */
+  const nudge = (direction: 1 | -1) => {
+    const track = trackRef.current;
+    if (!track) return;
+    const card = track.firstElementChild as HTMLElement | null;
+    const step = (card?.offsetWidth ?? 176) + 12;
+    track.scrollBy({ left: direction * step, behavior: "smooth" });
+  };
+
+  return (
+    <div className="relative w-full min-w-0">
+      <div
+        ref={trackRef}
+        role="region"
+        aria-label={text || "Galerie de modèles — faites défiler horizontalement"}
+        className="flex w-full min-w-0 snap-x snap-mandatory gap-3 overflow-x-auto pb-1"
+      >
+        {cards.map((card, index) => (
+          <CarouselCard
+            key={card.id}
+            card={card}
+            index={index}
+            buttonLabel={cardButtonLabel}
+            onButtonClick={onButtonClick}
+          />
+        ))}
+      </div>
+      {canLeft ? (
+        <button
+          type="button"
+          onClick={() => nudge(-1)}
+          className="absolute top-22 left-0 z-10 flex size-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-black/10 bg-white/95 text-foreground shadow-md transition-colors hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/50 dark:border-white/15 dark:bg-[#202c33]/95 dark:text-[#e9edef] sm:top-26"
+          aria-label="Faire défiler les modèles vers la gauche"
+        >
+          <ChevronLeft className="size-4" aria-hidden="true" />
+        </button>
+      ) : null}
+      {canRight ? (
+        <button
+          type="button"
+          onClick={() => nudge(1)}
+          className="absolute top-22 right-0 z-10 flex size-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-black/10 bg-white/95 text-foreground shadow-md transition-colors hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/50 dark:border-white/15 dark:bg-[#202c33]/95 dark:text-[#e9edef] sm:top-26"
+          aria-label="Faire défiler les modèles vers la droite"
+        >
+          <ChevronRight className="size-4" aria-hidden="true" />
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
 /** Image WhatsApp : data URL construite uniquement depuis le base64 reçu. */
 function ImageBlock({
   base64,
@@ -398,6 +563,14 @@ function BotBubble({
         <p className="[overflow-wrap:anywhere] text-sm leading-relaxed whitespace-pre-wrap break-words">
           {renderWhatsAppText(data.text)}
         </p>
+      ) : null}
+      {data.kind === "carousel" && data.cards?.length ? (
+        <CarouselBlock
+          text={data.text}
+          cards={data.cards}
+          cardButtonLabel={data.cardButtonLabel}
+          onButtonClick={callbacks.onButtonClick}
+        />
       ) : null}
       {data.kind === "buttons" && data.buttons?.length ? (
         <div className="flex w-full flex-col gap-2">
