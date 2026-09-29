@@ -57,6 +57,9 @@ interface SanitizedInboxMessage {
   /** Cycle de vie des messages SORTANTS (sent/delivered/read/failed) —
    *  champ additif : « failed » sur un carousel = preuve du rejet. */
   deliveryStatus?: string;
+  /** Task 38 : erreur de livraison Meta (code + titre/message) —
+   *  présente quand deliveryStatus = "failed" (carousel rejeté…). */
+  deliveryError?: string;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -138,6 +141,15 @@ function sanitizeInboxMessage(raw: Record<string, unknown>): SanitizedInboxMessa
 
   const deliveryStatus = str(raw.deliveryStatus).slice(0, 16);
 
+  // Task 38 : erreur de livraison Meta (code/titre/message) quand le
+  // statut est « failed » — LE verdict des carousels rejetés par Meta
+  // (Zernio 200 puis Meta refuse). Sanitisé, tronqué, jamais de binaire.
+  const deliveryError = asRecord(raw.deliveryError);
+  const errorCode = str(deliveryError?.code);
+  const errorTitle = str(deliveryError?.title);
+  const errorMessage = str(deliveryError?.message);
+  const errorText = [errorTitle, errorMessage].filter((part) => part !== "").join(" — ").slice(0, 200);
+
   const sanitized: SanitizedInboxMessage = {
     id: str(raw.id).slice(0, 80),
     direction: str(raw.direction) === "outgoing" ? "outgoing" : "incoming",
@@ -146,6 +158,7 @@ function sanitizeInboxMessage(raw: Record<string, unknown>): SanitizedInboxMessa
     createdAt: str(raw.createdAt).slice(0, 40),
     ...(interactiveType !== "" ? { interactiveType } : {}),
     ...(deliveryStatus !== "" ? { deliveryStatus } : {}),
+    ...(errorCode !== "" || errorText !== "" ? { deliveryError: `${errorCode !== "" ? `[${errorCode}] ` : ""}${errorText}` } : {}),
   };
   return sanitized;
 }

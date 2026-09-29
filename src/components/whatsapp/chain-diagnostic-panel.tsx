@@ -182,6 +182,9 @@ interface InboxMessage {
   interactiveType?: string;
   createdAt: string;
   deliveryStatus?: string;
+  /** Task 38 : erreur de livraison Meta (code + message) — visible quand
+   *  deliveryStatus = « failed » (carousel rejeté par Meta). */
+  deliveryError?: string;
 }
 
 /** Réponse GET /api/whatsapp/zernio/inbox. */
@@ -610,9 +613,21 @@ function CarouselLiveSection({
                         "rounded px-1.5 py-0.5 text-[10px] font-medium",
                         deliveryStatusClass(message.deliveryStatus),
                       )}
-                      title="Statut de livraison (messages sortants uniquement)"
+                      title={
+                        message.deliveryError
+                          ? `Erreur de livraison : ${message.deliveryError}`
+                          : "Statut de livraison (messages sortants uniquement)"
+                      }
                     >
                       {message.deliveryStatus}
+                    </span>
+                  ) : null}
+                  {message.deliveryError ? (
+                    <span
+                      className="min-w-0 flex-1 basis-full rounded bg-red-600/10 px-2 py-1 text-[10px] leading-snug break-words text-red-700 dark:bg-red-400/10 dark:text-red-400"
+                      role="alert"
+                    >
+                      ⛔ {message.deliveryError}
                     </span>
                   ) : null}
                 </li>
