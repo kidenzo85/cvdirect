@@ -1095,8 +1095,42 @@ export async function generateLetterPdf(data: LetterData): Promise<Uint8Array> {
   return doc.save();
 }
 
+// ------------------------------------------------------------
+// Worker pdfjs (défensif — serverless Vercel)
+// ------------------------------------------------------------
+
+/**
+ * Enregistre UNE FOIS le worker pdfjs en « fake worker » via
+ * `globalThis.pdfjsWorker` (pattern officiel pdfjs pour Node/serverless :
+ * le worker s'exécute dans le même thread). En lambda Vercel, le fichier
+ * `pdf.worker.min.mjs` importé dynamiquement n'est PAS tracé par le
+ * bundler → sans cet enregistrement global en amont, getDocument()
+ * échoue silencieusement et tout rendu/extract échoue en cascade
+ * (aperçus « Indisponible », cf. diagnostic Task 33).
+ * Un échec est journalisé puis le drapeau est relâché : le prochain
+ * appel pourra retenter (jamais d'exception remontée).
+ */
+let pdfjsWorkerReady: Promise<void> | null = null;
+
+async function ensurePdfjsWorker(): Promise<void> {
+  if (!pdfjsWorkerReady) {
+    pdfjsWorkerReady = (async () => {
+      if ((globalThis as { pdfjsWorker?: unknown }).pdfjsWorker === undefined) {
+        (globalThis as { pdfjsWorker?: unknown }).pdfjsWorker =
+          await import("pdfjs-dist/legacy/build/pdf.worker.min.mjs");
+      }
+    })();
+    pdfjsWorkerReady = pdfjsWorkerReady.catch((error) => {
+      pdfjsWorkerReady = null; // permet un nouvel essai au prochain appel
+      console.error("[whatsapp/pdf] worker pdfjs introuvable —", error);
+    });
+  }
+  await pdfjsWorkerReady;
+}
+
 /** Rend la première page d'un PDF en PNG léger (aperçu WhatsApp). */
 export async function renderFirstPagePng(pdfBytes: Uint8Array, scale = 0.75): Promise<Buffer> {
+  await ensurePdfjsWorker(); // worker enregistré AVANT getDocument (lambda)
   const { getDocument } = await import("pdfjs-dist/legacy/build/pdf.mjs");
   const { createCanvas } = await import("@napi-rs/canvas");
   const task = getDocument({ data: new Uint8Array(pdfBytes), verbosity: 0 });
@@ -1121,6 +1155,7 @@ export async function renderFirstPagePng(pdfBytes: Uint8Array, scale = 0.75): Pr
 
 /** Extrait le texte brut d'un PDF (5 premières pages max) pour l'IA. */
 export async function extractPdfText(pdfBytes: Uint8Array): Promise<string> {
+  await ensurePdfjsWorker(); // worker enregistré AVANT getDocument (lambda)
   const { getDocument } = await import("pdfjs-dist/legacy/build/pdf.mjs");
   const task = getDocument({ data: new Uint8Array(pdfBytes), verbosity: 0 });
   const doc = await task.promise;

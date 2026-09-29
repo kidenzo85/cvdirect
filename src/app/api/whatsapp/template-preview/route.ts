@@ -3,6 +3,9 @@
 // Aperçus visuels du catalogue de templates WhatsApp :
 //   • ?category=cv|lettre|demande&template=<id>  → PNG individuel
 //     (1re page du PDF d'échantillon, échelle 0.75) ;
+//   • ?category=…&template=<id>&format=card     → PNG CARRÉ 1:1 600×600
+//     (média des carrousels Zernio — contrat Task 34 : image pleine
+//     largeur ancrée en haut, partie la plus informative de la page) ;
 //   • ?category=cv|lettre|demande&grid=<0..4>    → PNG grille
 //     composite numérotée (chunk de 6 templates de la catégorie,
 //     ordre identique au moteur : populaires d'abord).
@@ -14,7 +17,7 @@ import { z } from "zod";
 import { formatZodError, getClientIp, jsonError } from "@/lib/server/http";
 import { consumeRateLimit } from "@/lib/server/rate-limit";
 import { waTemplatesByCategory, type WTemplateCategory } from "@/lib/wa-templates";
-import { getTemplateGridPreview, getTemplatePreview } from "@/lib/server/whatsapp/pdf/template-previews";
+import { getTemplateCardPreview, getTemplateGridPreview, getTemplatePreview } from "@/lib/server/whatsapp/pdf/template-previews";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -30,6 +33,9 @@ const querySchema = z
     category: z.enum(["cv", "lettre", "demande"]),
     template: z.string().min(1).max(64).optional(),
     grid: z.coerce.number().int().min(0).max(MAX_GRID_INDEX).optional(),
+    // Orthogonal au XOR template/grid : « card » ne s'applique qu'à
+    // l'aperçu individuel (défaut « full » ; les grilles restent inchangées).
+    format: z.enum(["full", "card"]).optional(),
   })
   .strict()
   .refine((value) => (value.template !== undefined) !== (value.grid !== undefined), {
@@ -47,12 +53,13 @@ export async function GET(request: Request): Promise<Response> {
     category: params.get("category") ?? undefined,
     template: params.get("template") ?? undefined,
     grid: params.get("grid") ?? undefined,
+    format: params.get("format") ?? undefined,
   });
   if (!parsed.success) {
     return jsonError(formatZodError(parsed.error), 400);
   }
 
-  const { category, template, grid } = parsed.data;
+  const { category, template, grid, format } = parsed.data;
   const typedCategory = category as WTemplateCategory;
 
   try {
@@ -60,7 +67,10 @@ export async function GET(request: Request): Promise<Response> {
 
     if (template !== undefined) {
       // ---- Aperçu individuel (null si l'id n'existe pas dans la catégorie).
-      png = await getTemplatePreview(typedCategory, template);
+      // format=card → carré 1:1 600×600 (média carousel) ; défaut = plein.
+      png = format === "card"
+        ? await getTemplateCardPreview(typedCategory, template)
+        : await getTemplatePreview(typedCategory, template);
     } else if (grid !== undefined) {
       // ---- Grille composite : chunk N de la catégorie (ordre moteur).
       const templates = waTemplatesByCategory(typedCategory);

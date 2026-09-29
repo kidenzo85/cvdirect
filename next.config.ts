@@ -11,6 +11,16 @@ const nextConfig: NextConfig = {
   // Phase 2 (WhatsApp) : pdfjs-dist et le canvas natif Skia doivent rester
   // externes au bundle serveur (binaires .node + résolution runtime).
   serverExternalPackages: ["@napi-rs/canvas", "pdfjs-dist"],
+  // Fix Vercel (Task 34-a) : les TTF DejaVu (lus par loadFontBytes() via
+  // process.cwd()/assets/fonts) et le worker pdfjs (importé dynamiquement
+  // par ensurePdfjsWorker()) ne sont PAS tracés par outputFileTracing —
+  // readFile échoue en lambda → aperçus « Indisponible ». On les inclut
+  // EXPLICITEMENT dans le bundle serverless (clé de premier niveau,
+  // API Next.js 15+/16 — plus dans experimental).
+  outputFileTracingIncludes: {
+    "/api/**": ["./assets/fonts/**"],
+    "/api/whatsapp/**": ["./node_modules/pdfjs-dist/legacy/build/pdf.worker.min.mjs"],
+  },
   // En-têtes de sécurité appliqués à toutes les réponses.
   // NB : pas de CSP stricte — les aperçus CV/lettres utilisent des styles
   // en ligne (contrôle total du contenu, aucun HTML arbitraire injecté :

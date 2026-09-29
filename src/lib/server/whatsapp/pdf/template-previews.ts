@@ -11,6 +11,8 @@
 // Aucun accès base de données — données d'échantillon PURES.
 // ============================================================
 
+import { existsSync } from "node:fs";
+import * as nodePath from "node:path";
 import type { WTemplateCategory } from "@/lib/wa-templates";
 import { waTemplateById, waTemplateInCategory } from "@/lib/wa-templates";
 import type { CvData, LetterData } from "@/lib/types";
@@ -369,11 +371,64 @@ function importNapiCanvas(): Promise<NapiCanvasModule> {
 }
 
 // ------------------------------------------------------------
+// Fontes canvas @napi-rs/canvas (lambdas Vercel SANS fontes système)
+// ------------------------------------------------------------
+
+/**
+ * Enregistre les TTF DejaVu comme familles @napi-rs/canvas. Les lambdas
+ * Vercel n'embarquent AUCUNE fonte système : sans enregistrement,
+ * `ctx.fillText()` dessine SILENCIEUSEMENT rien (le commentaire de
+ * GRID_FONTS documente ce piège — localement « DejaVu Sans » existe
+ * côté système, mais PAS sur Vercel). Idempotent, jamais levé.
+ * NB : l'API réelle est `registerFromPath(cheminAbsolu, alias)`
+ * (pas registerFromDisk) — le gras rejoint la MÊME famille pour que le
+ * poids « bold » des chaînes ctx.font se résolve (400 + 700).
+ */
+let canvasFontsReady = false;
+
+async function ensureCanvasFonts(): Promise<void> {
+  if (canvasFontsReady) return;
+  canvasFontsReady = true; // idempotent, jamais levé
+  try {
+    const { GlobalFonts } = await importNapiCanvas();
+    const dir = nodePath.join(process.cwd(), "assets", "fonts");
+
+    // Enregistre un TTF sous un alias de famille (si présent sur disque
+    // et pas déjà enregistré — localement, la fonte système suffit).
+    const register = (file: string, alias: string): void => {
+      const target = nodePath.join(dir, file);
+      if (!existsSync(target) || GlobalFonts.has(alias)) return;
+      const key = GlobalFonts.registerFromPath(nodePath.resolve(target), alias);
+      if (key === null) {
+        console.error(`[whatsapp/template-previews] fonte « ${file} » (alias « ${alias} ») non enregistrée`);
+      }
+    };
+
+    // Alias « DejaVu Sans » (déjà utilisé par GRID_FONTS) : le regular ET
+    // le bold dans la même famille, plus un alias « DejaVu Sans Bold »
+    // pour les références explicites.
+    register("DejaVuSans.ttf", "DejaVu Sans");
+    register("DejaVuSans-Bold.ttf", "DejaVu Sans");
+    register("DejaVuSans-Bold.ttf", "DejaVu Sans Bold");
+    // Bonus défensif (futurs canevas texte) : serif + mono.
+    register("DejaVuSerif.ttf", "DejaVu Serif");
+    register("DejaVuSerif-Bold.ttf", "DejaVu Serif");
+    register("DejaVuSerif-Bold.ttf", "DejaVu Serif Bold");
+    register("DejaVuSansMono.ttf", "DejaVu Sans Mono");
+    register("DejaVuSansMono-Bold.ttf", "DejaVu Sans Mono");
+    register("DejaVuSansMono-Bold.ttf", "DejaVu Sans Mono Bold");
+  } catch (error) {
+    console.error("[whatsapp/template-previews] enregistrement fontes canvas impossible —", error);
+  }
+}
+
+// ------------------------------------------------------------
 // Cache process-level (clé "category:templateId", promesses dédupliquées)
 // ------------------------------------------------------------
 
 const previewCache = new Map<string, Promise<Buffer | null>>();
 const gridCache = new Map<string, Promise<Buffer | null>>();
+const cardCache = new Map<string, Promise<Buffer | null>>();
 
 /** Génère le PDF d'échantillon de la catégorie (données de démonstration pures). */
 async function generateSamplePdf(category: WTemplateCategory, templateId: string, lang?: BotLang): Promise<Uint8Array> {
@@ -481,6 +536,9 @@ interface GridCell {
 /** Dessine la grille complète sur un canvas neuf (échelle 1). */
 async function drawGridCanvas(cells: readonly GridCell[], unavailableLabel: string): Promise<NapiCanvas> {
   const { createCanvas, loadImage } = await importNapiCanvas();
+  // Fontes enregistrées AVANT tout fillText (Vercel : zéro fonte système —
+  // sinon badges numérotés + noms sous cellules se dessinent en vide).
+  await ensureCanvasFonts();
   const columns = 2;
   const rows = Math.max(1, Math.ceil(cells.length / columns));
   const cellBlockHeight = GRID.cellHeight + GRID.labelHeight;
@@ -632,5 +690,84 @@ export async function getTemplateGridPreview(
   })();
 
   gridCache.set(key, promise);
+  return promise;
+}
+
+// ------------------------------------------------------------
+// Carte carrée 1:1 (format=card — média des carrousels Zernio)
+// ------------------------------------------------------------
+
+/** Côté d'une carte carrée (px) — contrat inter-agents : PNG 1:1 600×600. */
+const CARD_SIZE = 600;
+
+/** Plafond octets d'une carte (~< 300 Ko — média WhatsApp léger). */
+const CARD_BYTE_CAP = 300_000;
+
+/** Facteur de re-scalage quand la carte dépasse le plafond octets. */
+const CARD_RESCALE_FACTOR = 0.85;
+
+/**
+ * Carte carrée 1:1 (600×600) d'un template : 1re page du PDF d'échantillon
+ * rendue à l'échelle 0.85, puis dessinée PLEINE LARGEUR 600 (hauteur A4
+ * ≈ 848) ancrée en HAUT (y=0) — on conserve la partie la plus informative
+ * de la page (en-tête, résumé, expérience récente). Le bas de l'image
+ * déborde naturellement du canevas et est rogné (recadrage carré).
+ * Contrat carrousel Task 34 : URL publique
+ * `/api/whatsapp/template-preview?category=<c>&template=<id>&format=card`.
+ * Cache process-level, plafond ~300 Ko (re-scale 0.85 automatique).
+ * Retourne `null` (id inconnu ou échec de rendu) : JAMAIS d'exception.
+ */
+export function getTemplateCardPreview(
+  category: WTemplateCategory,
+  templateId: string,
+  lang?: BotLang,
+): Promise<Buffer | null> {
+  // Id inconnu / hors catégorie → null immédiat (pas de cache négatif).
+  if (waTemplateInCategory(templateId, category) === undefined) {
+    return Promise.resolve(null);
+  }
+
+  const key = `card:${category}:${templateId}:${lang ?? "fr"}`;
+  const cached = cardCache.get(key);
+  if (cached) return cached;
+
+  const promise = (async (): Promise<Buffer | null> => {
+    try {
+      // Même PDF d'échantillon que l'aperçu plein, rendu un peu plus fin
+      // (0.85) pour rester net une fois étiré à la largeur de la carte.
+      const pdfBytes = await generateSamplePdf(category, templateId, lang);
+      const pagePng = await renderFirstPagePng(pdfBytes, 0.85);
+
+      // Composition carrée : image pleine largeur, ancrée en haut.
+      const { createCanvas, loadImage } = await importNapiCanvas();
+      // Fontes prêtes AVANT tout fillText éventuel (carte = image pure,
+      // appel purement défensif pour d'éventuelles futures annotations).
+      await ensureCanvasFonts();
+      const image = await loadImage(pagePng);
+      let canvas = createCanvas(CARD_SIZE, CARD_SIZE);
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = GRID_COLORS.background;
+      ctx.fillRect(0, 0, CARD_SIZE, CARD_SIZE);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      const drawHeight = Math.max(1, Math.round((image.height / image.width) * CARD_SIZE));
+      ctx.drawImage(image, 0, 0, CARD_SIZE, drawHeight); // y=0 : le bas est rogné
+
+      // Plafond ~300 Ko (re-scale 0.85 — reste carré) : 3 tentatives max.
+      let png = await canvas.encode("png");
+      let attempts = 0;
+      while (png.byteLength > CARD_BYTE_CAP && attempts < 3) {
+        canvas = await rescaleCanvas(canvas, CARD_RESCALE_FACTOR);
+        png = await canvas.encode("png");
+        attempts += 1;
+      }
+      return png;
+    } catch (error) {
+      console.error(`getTemplateCardPreview(${key}) : échec de composition —`, error);
+      return null;
+    }
+  })();
+
+  cardCache.set(key, promise);
   return promise;
 }
