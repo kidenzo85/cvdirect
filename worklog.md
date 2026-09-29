@@ -2464,3 +2464,21 @@ Stage Summary:
 - Architecture : phones.ts = source unique de vérité partagée engine.normalizePhone + zernio.digitsOnly (module feuille, zéro cycle d'import), extensible à d'autres pays au plan historique.
 - Prochaine étape : l'utilisateur attend la confirmation « fix live » du support, envoie un message du 2e téléphone (avant 29/09 20:38 UTC = 21:38 Douala sinon re-ajout du numéro), puis « Bonjour » → le bot doit ENFIN répondre ; la carte Diagnostic (Task 28) montrera L1 au vert et les maillons 3/4/5 animés origin=Vercel.
 - Le « zéro inbound » initial du support était faux (corrigé par eux) — worklog à jour pour l'historique ; les recommandations d'achat numéro dédié restent valables pour la production (le fix sandbox règle les TESTS, pas la mise en prod).
+
+---
+Task ID: 33
+Agent: Z.ai Code (lead)
+Task: « Ça marche enfin avec le 2e numéro » — diagnostic de la refonte UX demandée : aperçus vierges, carousel, concision, pack CV+Lettre.
+
+Work Log:
+- CONFIRMATION : le fix Zernio (matching 8/9 chiffres) est LIVE — session réelle à 00:02 UTC le 29/09 (12 messages in/out dans le diagnostic prod : welcome → galerie → choix template → confirmation). La chaîne complète fonctionne de bout en bout.
+- CAUSE RACINE « modèles vierges » IDENTIFIÉE : sur Vercel, GET /api/whatsapp/template-preview?template=sobre → ERREUR JSON 95 o (« Aperçu indisponible ») et la grille composite fait 8 Ko contre 228 Ko en local — VLM sur la grille prod : 6 cellules QUASI VIDES (seuls les badges numérotés émeraude se dessinent). Le rendu pdfjs-dist échoue en serverless Vercel (worker non tracé dans le bundle lambda) alors que @napi-rs/canvas fonctionne (badges/fonds rendus). En local tout marche (95 Ko/aperçu riche Awa Ndiaye).
+- SPEC CAROUSEL ZERNIO VALIDÉE (OpenAPI https://zernio.com/openapi.json, 563 paths) : POST /v1/inbox/conversations/{id}/messages accepte `interactive: { type: "carousel", body: {text}, action: { cards: [2-10 × { card_index, header: {type:image, image:{link}}, body: {text}, action: {name:quick_reply, parameters:{display_text, payload}} }] } }` — cartes média SANS catalogue Meta, taps revenant en metadata.interactiveId (DÉJÀ parsé par notre inbound zernio.ts ligne ~698). Session messages (fenêtre 24 h) — toujours respectée par nos réponses.
+- ARCHITECTURE LUE : moteur dispatch (engine.ts 3006 l.) — welcome 5 options list/quickReplies ; galeries = grille PNG + liste ≤ 6 ; cv_mode 3 boutons (vocal/photo/formulaire) avec extraction IA vocal/photo existante (extractCvFromText/FromImage/FromVoiceText) MAIS texte libre → formulaire multi-étapes ; prix packPriceXaf=3000 ; fulfillments pack = livraison doc + 2 crédits ; packCredits décrémentés au paiement (doc gratuit).
+- PLAN VALIDÉ (vagues) : 34-a fix pdfjs + images cartes carrées format=card (parallel) ; 34-b type carousel + envoi Zernio + repli liste (parallel) ; 34-c1 concision i18n 7 langues + clés pack/carousel/voix (parallel) ; 34-c2 moteur (welcome 4 options, galeries carousel, mode texte intelligent un-message, pack CV+Lettre, hints 🎙️) ; 34-d frontend simulateur carousel ; 35 intégration + QA + déploiement.
+- Contrats inter-agents figés : URL cartes `/api/whatsapp/template-preview?category=<c>&template=<id>&format=card` (PNG 1:1) ; WOutMessage kind "carousel" { text, cards: [{id, title, description, imageUrl(relatif)}] } ; zernio absolutise via NEXT_PUBLIC_APP_URL ?? VERCEL_URL.
+
+Stage Summary:
+- Le bot EST opérationnel (session réelle prouvée) — la demande est une refonte UX majeure : concision extrême, carousel des modèles, aperçus remplis (fix pdfjs Vercel = cause racine des « modèles vierges »), pack CV+Lettre en option d'accueil, mentions vocales partout où le vocal marche.
+- Zernio supporte le carousel média natif (2-10 cartes, quick-reply par carte, interactiveId déjà parsé) — implémentation directe possible avec repli liste garanti.
+- Vague 1 (34-a, 34-b, 34-c1) lancée en parallèle sur fichiers disjoints.
