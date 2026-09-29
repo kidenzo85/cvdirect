@@ -9,7 +9,10 @@
 //   DELETE /whatsapp/sandbox/sessions/{id}    → révocation
 //   POST   /inbox/conversations               → crée/récupère la conversation + envoie un TEXTE
 //   POST   /inbox/conversations/{id}/messages → texte, buttons (≤3 postback), quickReplies (≤13),
-//                                                attachmentUrl (image|video|audio|file)
+//                                                attachmentUrl (image|video|audio|file),
+//                                                interactive (carousel WhatsApp 2-10 cartes —
+//                                                spec OpenAPI Zernio, forme quick_reply non
+//                                                encore prouvée en live → REPLI liste garanti)
 //   POST   /media/upload-direct               → multipart (≤25 Mo) → URL publique
 //   GET/POST/PUT /webhooks/settings, POST /webhooks/test
 // Règle produit : un échec d'envoi ne casse JAMAIS le flux
@@ -37,6 +40,20 @@ const MAX_TEXT = 4_000;
 const MAX_BUTTONS = 3;
 const MAX_QUICK_REPLIES = 13;
 const MAX_CONVERSATION_CACHE = 2_000;
+
+// --- Carousel WhatsApp (kind "carousel", Task 34-b) ---
+/** Limite DURE Meta/Zernio : un carousel porte 2 cartes MINIMUM et
+ *  10 cartes MAXIMUM (l'envoi tronche au-delà, et dégrade en liste
+ *  équivalente sous 2 cartes valides — jamais d'envoi impossible). */
+const MAX_CAROUSEL_CARDS = 10;
+/** Limite Meta du texte de corps d'une carte de carousel. */
+const MAX_CAROUSEL_CARD_TEXT = 160;
+/** Limite Meta du texte d'entête du carousel (interactive.body.text). */
+const MAX_CAROUSEL_BODY_TEXT = 1024;
+/** Libellé par défaut du bouton de chaque carte — TODO(i18n) : le moteur
+ *  pourra passer un libellé localisé via WOutMessage.cardButtonLabel
+ *  (l'agent 34-c1/34-c2 s'en charge) ; repli « Choisir » ici si absent. */
+const CAROUSEL_BUTTON_LABEL = "Choisir";
 
 function env(name: string): string {
   return (process.env[name] ?? "").trim();
@@ -75,6 +92,26 @@ function apiRoot(): string {
 
 function apiUrl(path: string): string {
   return `${apiRoot()}${path.startsWith("/") ? path : `/${path}`}`;
+}
+
+/** Absolutise une URL de carte de carousel : le contrat interne
+ * (WOutCarouselCard.imageUrl) est RELATIF ("/api/whatsapp/template-preview
+ * ?…&format=card") pour rester rendable en <img> par le simulateur —
+ * l'API Zernio, elle, exige une URL PUBLIQUE (Meta télécharge l'image).
+ * Base : NEXT_PUBLIC_APP_URL, sinon VERCEL_URL (https://), sinon
+ * localhost (dev local — le sandbox n'y a pas accès, l'envoi échouera
+ * proprement et déclenchera le repli liste). */
+function absoluteUrl(relative: string): string {
+  if (/^https?:\/\//i.test(relative)) return relative;
+  const appUrl = (process.env.NEXT_PUBLIC_APP_URL ?? "").trim();
+  const vercelUrl = (process.env.VERCEL_URL ?? "").trim();
+  const base =
+    appUrl !== ""
+      ? appUrl.replace(/\/+$/, "")
+      : vercelUrl !== ""
+        ? `https://${vercelUrl.replace(/\/+$/, "")}`
+        : "http://localhost:3000";
+  return `${base}${relative.startsWith("/") ? "" : "/"}${relative}`;
 }
 
 // ------------------------------------------------------------
@@ -317,12 +354,50 @@ function extractConversationId(data: unknown): string | null {
 // Primitives d'envoi
 // ------------------------------------------------------------
 
-/** POST /inbox/conversations/{id}/messages — canal riche (boutons, quick replies, médias). */
+/** Corps du POST /inbox/conversations/{id}/messages — champs du contrat
+ * Zernio utilisés par CVDirect (texte, boutons, quick replies, pièces
+ * jointes par URL, interactif carousel). */
+interface ConversationMessagePayload {
+  accountId: string;
+  /** Texte haut niveau. NE DOIT PAS coexister avec `interactive`
+ *  (spec Zernio : un message interactif part SEUL — son texte vit dans
+ *  interactive.body.text — sinon doublon de corps et rejet Meta). */
+  message?: string;
+  buttons?: Array<{ type: string; title: string; payload: string }>;
+  quickReplies?: Array<{ title: string; payload: string }>;
+  attachmentUrl?: string;
+  attachmentType?: string;
+  attachmentName?: string;
+  /** Message interactif natif (kind "carousel") — transmis TEL QUEL
+ *  dans le corps POST ; quand il est présent, le champ texte haut
+ *  niveau `message` est retiré (voir la règle ci-dessus). */
+  interactive?: Record<string, unknown>;
+}
+
+/** POST /inbox/conversations/{id}/messages — canal riche (boutons, quick
+ * replies, médias, carousel interactif). Ne lève JAMAIS ; RETOURNE la
+ * réponse Zernio brute ({ ok, status, data }) pour que l'appelant puisse
+ * réagir à un échec HTTP (repli garanti du carousel, Task 34-b). */
 async function postConversationMessage(
   conversationId: string,
-  body: Record<string, unknown>,
+  payload: ConversationMessagePayload,
   phone?: string,
-): Promise<void> {
+): Promise<ZernioResponse> {
+  // Spec Zernio : `interactive` ne coexiste PAS avec le champ texte haut
+  // niveau — le message interactif part seul (sinon deux corps pour un
+  // seul message → rejet). Les autres champs n'ont pas lieu d'être sans
+  // texte, on construit donc le corps explicitement champ par champ.
+  const body: Record<string, unknown> = { accountId: payload.accountId };
+  if (payload.interactive !== undefined) {
+    body.interactive = payload.interactive;
+  } else {
+    if (payload.message !== undefined) body.message = payload.message;
+    if (payload.buttons !== undefined) body.buttons = payload.buttons;
+    if (payload.quickReplies !== undefined) body.quickReplies = payload.quickReplies;
+    if (payload.attachmentUrl !== undefined) body.attachmentUrl = payload.attachmentUrl;
+    if (payload.attachmentType !== undefined) body.attachmentType = payload.attachmentType;
+    if (payload.attachmentName !== undefined) body.attachmentName = payload.attachmentName;
+  }
   const result = await zernioRequest(`/inbox/conversations/${encodeURIComponent(conversationId)}/messages`, {
     method: "POST",
     json: body,
@@ -334,6 +409,7 @@ async function postConversationMessage(
       `[whatsapp/zernio] HTTP ${result.status} sur /inbox/conversations/:id/messages — message journalisé, envoi non confirmé.`,
     );
   }
+  return result;
 }
 
 /**
@@ -586,6 +662,88 @@ async function sendOneMessage(
         return conversationId;
       }
       return sendText(accountId, normalizedPhone, conversationId, full);
+    }
+
+    case "carousel": {
+      // Galerie native WhatsApp (cartes image + bouton) — POST interactif
+      // dans la conversation CONNUE. La forme exacte des cartes (type
+      // "quick_reply" + action.parameters) suit la spec OpenAPI Zernio
+      // mais n'a jamais été prouvée en live : tout échec HTTP dégrade en
+      // LISTE équivalente (repli garanti — le parcours ne peut JAMAIS
+      // rester sans réponse) et l'erreur exacte Zernio est journalisée
+      // (événement send « carousel-degraded », lisible via la carte
+      // Diagnostic) pour corriger la forme du payload au besoin.
+      // Le tap sur le bouton d'une carte revient sur le webhook entrant
+      // avec metadata.interactiveId = payload → parseur inbound inchangé.
+      const cards = (message.cards ?? [])
+        .filter((card) => card.id !== "" && card.imageUrl !== "")
+        .slice(0, MAX_CAROUSEL_CARDS);
+      if (conversationId !== null && cards.length >= 2) {
+        const buttonLabel = (message.cardButtonLabel ?? "").trim() || CAROUSEL_BUTTON_LABEL;
+        const interactive: Record<string, unknown> = {
+          type: "carousel",
+          body: { text: (message.text ?? "").slice(0, MAX_CAROUSEL_BODY_TEXT) },
+          action: {
+            cards: cards.map((card, index) => ({
+              card_index: index,
+              type: "quick_reply",
+              header: { type: "image", image: { link: absoluteUrl(card.imageUrl) } },
+              body: {
+                text: [card.title, card.description ?? ""]
+                  .filter((part) => part !== "")
+                  .join(" — ")
+                  .slice(0, MAX_CAROUSEL_CARD_TEXT),
+              },
+              action: {
+                name: "quick_reply",
+                parameters: { display_text: buttonLabel.slice(0, 20), payload: card.id.slice(0, 200) },
+              },
+            })),
+          },
+        };
+        const result = await postConversationMessage(conversationId, { accountId, interactive }, normalizedPhone);
+        if (result.ok) return conversationId;
+        // Repli : carousel refusé par Zernio → liste numérotée + quick
+        // replies (le parcours ne peut jamais échouer). L'erreur exacte
+        // (statut + message Zernio, sanctisé) est journalisée AVANT le
+        // repli — zernioRequest a déjà tracé le POST échoué (5-send),
+        // cet événement marque explicitement la dégradation.
+        const error = zernioError(result);
+        console.error(
+          `[whatsapp/zernio] carousel refusé (HTTP ${result.status}) — « ${error} » — repli liste équivalente envoyé.`,
+        );
+        await logWEvent({
+          kind: "send",
+          stage: "5-send",
+          status: "error",
+          event: "carousel-degraded",
+          phone: normalizedPhone,
+          httpStatus: result.status,
+          detail: `Carousel rejeté par Zernio (HTTP ${result.status}) — « ${error} » — repli liste numérotée envoyé.`,
+        });
+      }
+      // Pas de conversation connue (l'endpoint interactif exige un id
+      // EXISTANT), moins de 2 cartes valides, OU carousel refusé ci-dessus
+      // → équivalent LIST natif (texte numéroté + quick replies, avec son
+      // propre repli texte si la conversation manque). Récursion BORNÉE :
+      // le kind "list" ne peut jamais produire de kind "carousel" — le
+      // repli ne peut pas boucler sur lui-même.
+      return sendOneMessage(
+        accountId,
+        normalizedPhone,
+        conversationId,
+        {
+          kind: "list",
+          text: message.text ?? "",
+          listOptions: (message.cards ?? [])
+            .filter((card) => card.id !== "")
+            .map((card) => ({
+              id: card.id,
+              label: card.title.slice(0, 20),
+              description: card.description?.slice(0, 72),
+            })),
+        },
+      );
     }
 
     case "image": {

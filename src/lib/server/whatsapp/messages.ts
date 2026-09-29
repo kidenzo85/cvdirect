@@ -21,10 +21,25 @@ export interface WOutListOption {
   accentHex?: string;
 }
 
+/** Carte d'un carousel WhatsApp (kind "carousel"). */
+export interface WOutCarouselCard {
+  /** Identifiant renvoyé par le tap (payload quick-reply), ex : "tpl_sobre" */
+  id: string;
+  /** Titre de la carte (nom du modèle) */
+  title: string;
+  /** Description courte sous le titre */
+  description?: string;
+  /** URL publique de l'image carrée (RELATIVE dans le contrat interne, ex :
+   *  "/api/whatsapp/template-preview?category=cv&template=sobre&format=card" —
+   *  l'adaptateur d'envoi l'absolutise) */
+  imageUrl: string;
+}
+
 /** Message sortant du bot, quelle que soit sa richesse. */
 export interface WOutMessage {
-  kind: "text" | "buttons" | "list" | "image" | "document" | "payment";
-  /** Corps du message (texte / message accompagnant les boutons ou la liste) */
+  kind: "text" | "buttons" | "list" | "image" | "document" | "payment" | "carousel";
+  /** Corps du message (texte / message accompagnant les boutons, la liste
+   *  ou l'entête court du carousel) */
   text?: string;
   /** Boutons interactifs (kind "buttons", maximum 3) */
   buttons?: WOutButton[];
@@ -32,6 +47,14 @@ export interface WOutMessage {
   listTitle?: string;
   /** Options de la liste (kind "list", max 10) */
   listOptions?: WOutListOption[];
+  /** Cartes du carousel (kind "carousel") — 2 minimum requis par
+   *  WhatsApp/Zernio, 10 maximum (limite dure Meta/Zernio : l'adaptateur
+   *  d'envoi tranche à 10 au-delà, et dégrade en liste sous 2 cartes). */
+  cards?: WOutCarouselCard[];
+  /** Libellé du bouton de chaque carte (kind "carousel") — borné à 20 car.
+   *  par l'adaptateur d'envoi. TODO(i18n) : le moteur pourra passer un
+   *  libellé localisé ici ; repli "Choisir" côté adaptateur si absent. */
+  cardButtonLabel?: string;
   /** Image en pièce jointe (kind "image") */
   imageBase64?: string;
   imageMime?: string;
@@ -94,6 +117,12 @@ export interface WJournalBody {
   paymentLabel?: string;
   paymentAmount?: number;
   paymentCurrency?: string;
+  /** Cartes d'un carousel envoyé (léger — JAMAIS d'image binaire dans le
+   *  journal : uniquement les métadonnées, l'URL restant RELATIVE telle
+   *  que fournie par le moteur, exploitable en <img> par le simulateur). */
+  cards?: Array<{ id: string; title: string; description?: string; imageUrl: string }>;
+  /** Libellé du bouton des cartes, si fourni par le moteur (i18n). */
+  cardButtonLabel?: string;
 }
 
 /** Construit le résumé journalisable d'un message sortant. */
@@ -120,6 +149,18 @@ export function journalBodyOf(message: WOutMessage): WJournalBody {
   if (message.paymentLabel !== undefined) body.paymentLabel = message.paymentLabel;
   if (message.paymentAmount !== undefined) body.paymentAmount = message.paymentAmount;
   if (message.paymentCurrency !== undefined) body.paymentCurrency = message.paymentCurrency;
+  // Carousel : métadonnées des cartes uniquement (URL RELATIVE conservée
+  // — le simulateur la rend en <img> ; l'absolutisation est le rôle de
+  // l'adaptateur d'envoi, pas du journal).
+  if (message.kind === "carousel" && message.cards !== undefined) {
+    body.cards = message.cards.map((card) => ({
+      id: card.id,
+      title: card.title,
+      ...(card.description !== undefined ? { description: card.description } : {}),
+      imageUrl: card.imageUrl,
+    }));
+    if (message.cardButtonLabel !== undefined) body.cardButtonLabel = message.cardButtonLabel;
+  }
   return body;
 }
 
