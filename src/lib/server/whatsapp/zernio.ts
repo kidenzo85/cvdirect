@@ -1512,8 +1512,9 @@ export type CarouselProbeVariant =
   | "reply";
 
 /**
- * Envoie un carousel de TEST (3 cartes popular de la catégorie cv :
- * sobre / moderne / creatif) au numéro donné.
+ * Envoie un carousel de TEST (3 cartes de la catégorie cv conservées —
+ * Task 39 : creatif / executif / technique, modèles conservés) au
+ * numéro donné.
  *  • variante par défaut (« quick_reply ») : via sendToWhatsApp EXISTANT
  *    (résolution de conversation, absolutisation des URLs, repli liste
  *    garanti par l'adaptateur) ;
@@ -1543,9 +1544,12 @@ export async function sendZernioTestCarousel(
   if (normalized === "") {
     return { ok: false, conversationId: null, error: "Numéro de téléphone invalide (chiffres attendus).", variant };
   }
-  // 3 cartes popular de la catégorie cv — catalogue source unique
+  // 3 cartes de la catégorie cv — catalogue source unique
   // (titre = name, description = listDescription, image carrée format=card).
-  const TEST_TEMPLATE_IDS = ["sobre", "moderne", "creatif"] as const;
+  // Task 39 : modèles CONSERVÉS par le tri du propriétaire (sobre et
+  // moderne sont suspendus du parcours — une sonde doit refléter
+  // ce que le bot envoie réellement).
+  const TEST_TEMPLATE_IDS = ["creatif", "executif", "technique"] as const;
   const cards = TEST_TEMPLATE_IDS.flatMap((id) => {
     const template = WA_CV_TEMPLATES.find((entry) => entry.id === id);
     if (template === undefined) return [];

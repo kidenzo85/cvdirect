@@ -21,6 +21,7 @@ import { WA_TEMPLATES } from "@/lib/wa-templates";
 import {
   bulkSetTemplateEnabled,
   getDisabledTemplateIds,
+  isTemplateSuspended,
   setTemplateEnabled,
   templateCounts,
 } from "@/lib/server/whatsapp/template-flags";
@@ -67,7 +68,10 @@ export async function GET(request: Request): Promise<Response> {
         supportsPhoto: template.supportsPhoto,
         popular: template.popular ?? false,
         listDescription: template.listDescription,
-        enabled: !disabled.has(template.id),
+        enabled: !disabled.has(template.id) && !isTemplateSuspended(template.id),
+        // Task 39 : tri définitif du propriétaire — suspendu au code,
+        // non (re)basculable depuis l'interface (POST refusé 403).
+        suspended: isTemplateSuspended(template.id),
       })),
       counts,
     });
@@ -101,6 +105,12 @@ export async function POST(request: Request): Promise<Response> {
     }
     if (!("templateId" in parsed.data)) {
       return jsonError("Requête inattendue.", 400);
+    }
+    // Task 39 : id suspendu au code (tri définitif) → refus explicite
+    // (distinct d'un id inconnu) pour que l'interface affiche la bonne
+    // raison sans tenter de bascule.
+    if (isTemplateSuspended(parsed.data.templateId)) {
+      return jsonError("Modèle suspendu du parcours (tri du propriétaire) — non modifiable.", 403);
     }
     const changed = await setTemplateEnabled(parsed.data.templateId, parsed.data.enabled);
     if (!changed) {

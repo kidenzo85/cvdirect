@@ -113,6 +113,10 @@ export const BUTTONS = {
   ltToneProfessionnel: "lt_tone_professionnel",
   ltToneEnthousiaste: "lt_tone_enthousiaste",
   ltToneDirect: "lt_tone_direct",
+  // Task 39 : bouton « Passer » générique — chaque étape libre du
+  // parcours CV/lettre offre une option CLIQUABLE (prompt 2-3 mots
+  // + ⏭️ Passer), en plus des mots-clés skip historiques.
+  skipStep: "skip_step",
   ltValidate: "lt_validate",
   ltAdjustTone: "lt_adjust_tone",
   ltRegenerate: "lt_regenerate",
@@ -436,6 +440,16 @@ interface EngineContext {
     tone?: LetterTone;
     template?: string;
     draft?: LetterDraft;
+    /** Task 39 — lettre universelle : coordonnées du rédacteur
+     *  (étape lt_contact) pour un bloc expéditeur COMPLET même sans
+     *  CV préalable (nom, email, téléphone, ville). */
+    contact?: {
+      name?: string;
+      email?: string;
+      phone?: string;
+      address?: string;
+      city?: string;
+    };
   };
   demande?: {
     position?: string;
@@ -659,6 +673,9 @@ function buttonsMessage(text: string, buttons: ReadonlyArray<{ id: string; label
 async function welcomeMessages(settings: WhatsAppSettings, lang: BotLang): Promise<WOutMessage[]> {
   // Task 36 : comptes ACTIFS par catégorie (tri de l'interface « Gestion
   // des modèles ») — l'accueil annonce le nombre réellement proposé.
+  // Task 39 : la demande d'emploi est SUSPENDUE (tri du propriétaire) —
+  // plus d'option d'accueil ; seuls CV, Lettre et le pack CV+Lettre
+  // restent proposés (l'affiliation et les offres demeurent).
   const counts = await templateCounts();
   return [
     {
@@ -684,15 +701,6 @@ async function welcomeMessages(settings: WhatsAppSettings, lang: BotLang): Promi
           description: t(lang, "welcome.opt.letter.desc", {
             count: counts.lettre.active,
             price: settings.letterPriceXaf,
-            currency: settings.currency,
-          }),
-        },
-        {
-          id: BUTTONS.menuDemande,
-          label: t(lang, "welcome.opt.demande"),
-          description: t(lang, "welcome.opt.demande.desc", {
-            count: counts.demande.active,
-            price: settings.demandePriceXaf,
             currency: settings.currency,
           }),
         },
@@ -727,12 +735,23 @@ async function welcomeMessages(settings: WhatsAppSettings, lang: BotLang): Promi
  *  plus NI grille PNG NI message list ici. */
 async function templateGalleryMessages(category: WTemplateCategory, lang: BotLang): Promise<WOutMessage[]> {
   // Task 36 : ne proposer QUE les modèles ACTIFS (tri de l'interface
-  // « Gestion des modèles » — WSetting templateFlags). Fail-open +
-  // garde-fou ≥ 2 actifs gérés dans template-flags.ts : cette galerie
-  // ne peut jamais être vide ni casser le minimum de cartes d'un carousel.
+  // « Gestion des modèles » — WSetting templateFlags + tri définitif
+  // Task 39 suspendu au code). Fail-open + garde-fous par catégorie
+  // gérés dans template-flags.ts : cette galerie ne peut jamais être
+  // vide pour cv/lettre ; demande (catégorie suspendue, 0 actif)
+  // n'est plus ATTEIGNABLE depuis l'accueil — repli défensif texte.
   const templates = await activeTemplatesByCategory(category);
   const messages: WOutMessage[] = [];
-  const chunkSize = 6;
+  if (templates.length === 0) {
+    // Seul cas possible : catégorie entièrement suspendue ET re-demandée
+    // en cours de parcours historique — message sobre, jamais de galerie vide.
+    return [textMessage(t(lang, "gallery.unavailable"))];
+  }
+  // Task 39 — chunks de 10 (maximum WhatsApp d'un carousel) : avec le tri
+  // du propriétaire (7 CV actifs), la galerie tient en UN SEUL carousel ;
+  // au-delà de 10, les chunks suivants restent ≥ 2 cartes (jamais de
+  // chunk orphelin qui dégraderait en liste).
+  const chunkSize = 10;
   const chunks: (typeof templates)[] = [];
   for (let index = 0; index < templates.length; index += chunkSize) {
     chunks.push(templates.slice(index, index + chunkSize));
@@ -1179,6 +1198,49 @@ function ltToneList(lang: BotLang): WOutMessage {
   };
 }
 
+// ------------------------------------------------------------
+// Task 39 — Coordonnées du rédacteur (lettre universelle complète)
+// ------------------------------------------------------------
+
+/** Prompt « Vos coordonnées ? » + bouton Passer (une seule question,
+ *  auto-sautée quand l'identité est déjà connue — CV en session ou
+ *  dernier CV en base). */
+function ltContactButtons(lang: BotLang): WOutMessage {
+  return skipPrompt(lang, "ltContact.prompt");
+}
+
+/** Task 39 — prompt court + option CLIQUABLE « ⏭️ Passer » : chaque
+ *  étape libre du parcours (résumé, expériences, formations,
+ *  compétences, annonce, coordonnées) présente 2-3 mots puis un
+ *  bouton — jamais de texte long seul. */
+export function skipPrompt(lang: BotLang, key: BotMessageKey): WOutMessage {
+  return buttonsMessage(t(lang, key), [{ id: BUTTONS.skipStep, label: t(lang, "common.btn.skip") }]);
+}
+
+/** Parse un bloc « coordonnées » : multi-lignes OU une ligne à
+ *  virgules (normalisée en multi-lignes avant parseIdentityBlock —
+ *  « Awa Ndiaye, awa@mail.cm, 6 75 86 44 48, Douala » marche aussi). */
+function parseContactBlock(text: string): { name: string; email: string; phone: string; city: string } {
+  const normalized = text.includes("\n") || !text.includes(",") ? text : text.replace(/,/g, "\n");
+  const parsed = parseIdentityBlock(normalized);
+  return { name: parsed.name, email: parsed.email, phone: parsed.phone, city: parsed.city };
+}
+
+/** Vrai si l'identité expéditeur est déjà COMPLÈTE (email + téléphone)
+ *  — coordonnées lt_contact > CV de session > dernier CV en base.
+ *  Utilisé pour sauter l'étape lt_contact quand elle est inutile. */
+async function letterIdentityComplete(user: WUser, context: EngineContext): Promise<boolean> {
+  if (context.letter?.contact !== undefined) return true;
+  const sessionCv = context.cv;
+  if ((sessionCv?.email ?? "") !== "" && (sessionCv?.phone ?? "") !== "") return true;
+  try {
+    const stored = await findLatestCvIdentity(user.id);
+    return (stored?.email ?? "") !== "" && (stored?.phone ?? "") !== "";
+  } catch {
+    return false;
+  }
+}
+
 /** Segment « pour le poste de X chez Y : » localisé (lettre/demande). */
 function jobSegmentOf(lang: BotLang, jobTitle: string, company: string): string {
   return (
@@ -1503,13 +1565,25 @@ async function generateLetterAndPreview(user: WUser, context: EngineContext, set
   const draft = letter.draft;
   if (!draft) return [textMessage(t(lang, "ltGen.lostDraft"))];
 
+  // Task 39 — identité expéditeur FUSIONNÉE pour la lettre universelle :
+  // coordonnées lt_contact > CV de session > dernier CV en base > profil.
+  // Toutes les informations du rédacteur nourrissent l'en-tête.
+  const contact = letter.contact;
+  const sessionCv = context.cv;
   const identity = await findLatestCvIdentity(user.id);
+  const senderName = contact?.name || sessionCv?.fullName || identity?.fullName || user.name;
+  const senderEmail = contact?.email || sessionCv?.email || identity?.email || "";
+  const senderPhone = contact?.phone || sessionCv?.phone || identity?.phone || "";
+  const senderCity = contact?.city || sessionCv?.city || identity?.city || "";
+  const senderAddress = [contact?.address || sessionCv?.address || identity?.address || "", senderCity]
+    .filter((part) => part !== "")
+    .join(", ");
   const letterData: LetterData = {
     id: null,
-    senderName: identity?.fullName ?? user.name,
-    senderAddress: [identity?.address ?? "", identity?.city ?? ""].filter((part) => part !== "").join(", "),
-    senderEmail: identity?.email ?? "",
-    senderPhone: identity?.phone ?? "",
+    senderName,
+    senderAddress,
+    senderEmail,
+    senderPhone,
     recipientName: "",
     recipientCompany: cap(letter.company, 120),
     recipientAddress: "",
@@ -1517,11 +1591,11 @@ async function generateLetterAndPreview(user: WUser, context: EngineContext, set
     company: cap(letter.company, 120),
     subject: cap(draft.subject, 200),
     tone: (letter.tone ?? "professionnel") as LetterData["tone"],
-    city: identity?.city ?? "",
+    city: senderCity,
     salutation: cap(draft.salutation, 120),
     body: cap(draft.body, 6000),
     closing: cap(draft.closing, 300),
-    signature: identity?.fullName ?? user.name,
+    signature: senderName,
   };
 
   const pdfBytes = await generateLetterDocumentPdf(letterData, context.letter?.template ?? "standard", lang);
@@ -2330,11 +2404,26 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
     }
     if (action === BUTTONS.menuLetter || flat.includes("lettre") || flat.includes("motivation") || flat.includes("letter") || flat.includes("carta") || flat.includes("anschreiben")) {
       context.docType = "lettre";
+      // Task 39 — lettre universelle unique : UN seul modèle actif →
+      // pas de galerie (aucun choix à faire) : modèle présélectionné,
+      // droit au poste visé. Plusieurs modèles actifs → galerie normale.
+      const letterTemplates = await activeTemplatesByCategory("lettre");
+      if (letterTemplates.length === 1) {
+        context.letter = { ...context.letter, template: letterTemplates[0].id };
+        return { step: "lt_job", context, messages: [textMessage(t(lang, "ltJob.prompt"))] };
+      }
       return { step: "lt_template", context, messages: await templateGalleryMessages("lettre", lang) };
     }
-    if (action === BUTTONS.menuDemande || flat.includes("demande") || flat.includes("application") || flat.includes("solicitud") || flat.includes("pedido") || flat.includes("domanda") || flat.includes("stellengesuch")) {
-      context.docType = "demande";
-      return { step: "de_template", context, messages: await templateGalleryMessages("demande", lang) };
+    // Task 39 — demande d'emploi SUSPENDUE (tri du propriétaire) :
+    // l'option d'accueil n'existe plus ; un texte « demande » reçoit
+    // une réponse courte + l'accueil (CV / Lettre / pack). Les sessions
+    // DÉJÀ engagées dans un parcours demande continuent de fonctionner.
+    if (action === BUTTONS.menuDemande || flat.includes("demande d") || flat.includes("job application") || flat.includes("solicitud") || flat.includes("pedido") || flat.includes("domanda") || flat.includes("stellengesuch")) {
+      return {
+        step: "welcome",
+        context,
+        messages: [textMessage(t(lang, "demande.suspended")), ...(await welcomeMessages(settings, lang))],
+      };
     }
     if (
       action === BUTTONS.menuOffers ||
@@ -2394,7 +2483,7 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
   // ré-évalué ; « passer » saute au champ suivant ; échecs répétés
   // d'extraction → confirmation avec les données disponibles.
   if (step === "cv_missing") {
-    if (SKIP_KEYWORDS.has(flat)) {
+    if (SKIP_KEYWORDS.has(flat) || action === BUTTONS.skipStep) {
       return advanceSmartFill(context, lang);
     }
     if (message.kind === "image" || message.kind === "document") {
@@ -2568,7 +2657,7 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
       if (user.name === "" && identity.name !== "") {
         await db.wUser.update({ where: { id: user.id }, data: { name: identity.name } }).catch(() => undefined);
       }
-      return { step: "cv_summary", context, messages: [textMessage(t(lang, "cvSummary.prompt"))] };
+      return { step: "cv_summary", context, messages: [skipPrompt(lang, "cvSummary.prompt")] };
     }
 
     if (step === "cv_mode") {
@@ -2634,14 +2723,14 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
 
   if (step === "cv_summary") {
     const cv = context.cv ?? {};
-    if (SKIP_KEYWORDS.has(flat)) {
-      return { step: "cv_experience", context, messages: [textMessage(t(lang, "cvExperience.prompt"))] };
+    if (SKIP_KEYWORDS.has(flat) || action === BUTTONS.skipStep) {
+      return { step: "cv_experience", context, messages: [skipPrompt(lang, "cvExperience.prompt")] };
     }
     if (text !== "") {
       context.cv = { ...cv, summary: cap(text, 2000) };
-      return { step: "cv_experience", context, messages: [textMessage(t(lang, "cvExperience.prompt"))] };
+      return { step: "cv_experience", context, messages: [skipPrompt(lang, "cvExperience.prompt")] };
     }
-    return { step: "cv_summary", context, messages: [textMessage(t(lang, "cvSummary.prompt"))] };
+    return { step: "cv_summary", context, messages: [skipPrompt(lang, "cvSummary.prompt")] };
   }
 
   if (step === "cv_experience") {
@@ -2650,10 +2739,10 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
       return { step: "cv_experience", context, messages: [textMessage(t(lang, "cvExperience.next"))] };
     }
     if (action === BUTTONS.expDone) {
-      return { step: "cv_education", context, messages: [textMessage(t(lang, "cvEducation.prompt"))] };
+      return { step: "cv_education", context, messages: [skipPrompt(lang, "cvEducation.prompt")] };
     }
-    if (SKIP_KEYWORDS.has(flat)) {
-      return { step: "cv_education", context, messages: [textMessage(t(lang, "cvEducation.prompt"))] };
+    if (SKIP_KEYWORDS.has(flat) || action === BUTTONS.skipStep) {
+      return { step: "cv_education", context, messages: [skipPrompt(lang, "cvEducation.prompt")] };
     }
     if (text !== "") {
       const experience = parseExperienceBlock(text);
@@ -2679,19 +2768,19 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
         ],
       };
     }
-    return { step: "cv_experience", context, messages: [textMessage(t(lang, "cvExperience.prompt"))] };
+    return { step: "cv_experience", context, messages: [skipPrompt(lang, "cvExperience.prompt")] };
   }
 
   if (step === "cv_education") {
     const cv = context.cv ?? {};
     if (action === BUTTONS.expDone) {
-      return { step: "cv_skills", context, messages: [textMessage(t(lang, "cvSkills.prompt"))] };
+      return { step: "cv_skills", context, messages: [skipPrompt(lang, "cvSkills.prompt")] };
     }
     if (action === BUTTONS.expAdd) {
       return { step: "cv_education", context, messages: [textMessage(t(lang, "cvEducation.next"))] };
     }
-    if (SKIP_KEYWORDS.has(flat)) {
-      return { step: "cv_skills", context, messages: [textMessage(t(lang, "cvSkills.prompt"))] };
+    if (SKIP_KEYWORDS.has(flat) || action === BUTTONS.skipStep) {
+      return { step: "cv_skills", context, messages: [skipPrompt(lang, "cvSkills.prompt")] };
     }
     if (text !== "") {
       const education = parseEducationBlock(text);
@@ -2717,11 +2806,11 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
         ],
       };
     }
-    return { step: "cv_education", context, messages: [textMessage(t(lang, "cvEducation.prompt"))] };
+    return { step: "cv_education", context, messages: [skipPrompt(lang, "cvEducation.prompt")] };
   }
 
   if (step === "cv_skills") {
-    if (SKIP_KEYWORDS.has(flat)) {
+    if (SKIP_KEYWORDS.has(flat) || action === BUTTONS.skipStep) {
       return { step: "cv_photo", context, messages: [cvPhotoAskButtons(lang)] };
     }
     if (text !== "") {
@@ -2734,7 +2823,7 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
       };
       return { step: "cv_photo", context, messages: [cvPhotoAskButtons(lang)] };
     }
-    return { step: "cv_skills", context, messages: [textMessage(t(lang, "cvSkills.prompt"))] };
+    return { step: "cv_skills", context, messages: [skipPrompt(lang, "cvSkills.prompt")] };
   }
 
   // ---- Étape photo de profil (envoyée dans la discussion) ----
@@ -2814,9 +2903,38 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
         return { step: "lt_job", context, messages: [textMessage(t(lang, "ltJob.prompt"))] };
       }
       context.letter = { ...context.letter, jobTitle, company };
-      return { step: "lt_offer", context, messages: [textMessage(t(lang, "ltOffer.prompt"))] };
+      // Task 39 — lettre universelle : identité déjà connue (CV en
+      // session ou dernier CV en base) → étape coordonnées SAUTÉE.
+      if (await letterIdentityComplete(user, context)) {
+        return { step: "lt_offer", context, messages: [skipPrompt(lang, "ltOffer.prompt")] };
+      }
+      return { step: "lt_contact", context, messages: [ltContactButtons(lang)] };
     }
     return { step: "lt_job", context, messages: [textMessage(t(lang, "ltJob.prompt"))] };
+  }
+
+  // ---- Task 39 : coordonnées du rédacteur (lettre universelle) ----
+  // Une seule question courte « Vos coordonnées ? » — nom, téléphone,
+  // email, ville (multi-lignes ou virgules) ; « Passer » saute (les
+  // données connues du dernier CV restent utilisées silencieusement).
+  if (step === "lt_contact") {
+    if (SKIP_KEYWORDS.has(flat) || action === BUTTONS.skipStep) {
+      return { step: "lt_offer", context, messages: [skipPrompt(lang, "ltOffer.prompt")] };
+    }
+    if (text !== "") {
+      const parsed = parseContactBlock(text);
+      context.letter = {
+        ...context.letter,
+        contact: {
+          name: parsed.name !== "" ? parsed.name : undefined,
+          email: parsed.email !== "" ? parsed.email : undefined,
+          phone: parsed.phone !== "" ? parsed.phone : undefined,
+          city: parsed.city !== "" ? parsed.city : undefined,
+        },
+      };
+      return { step: "lt_offer", context, messages: [skipPrompt(lang, "ltOffer.prompt")] };
+    }
+    return { step: "lt_contact", context, messages: [ltContactButtons(lang)] };
   }
 
   if (step === "lt_offer") {
@@ -2830,14 +2948,14 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
         return { step: "lt_offer", context, messages: [textMessage(t(lang, "extract.offerError"))] };
       }
     }
-    if (SKIP_KEYWORDS.has(flat)) {
+    if (SKIP_KEYWORDS.has(flat) || action === BUTTONS.skipStep) {
       return { step: "lt_tone", context, messages: [ltToneList(lang)] };
     }
     if (text !== "") {
       context.letter = { ...context.letter, offer: cap(text, 4000) };
       return { step: "lt_tone", context, messages: [ltToneList(lang)] };
     }
-    return { step: "lt_offer", context, messages: [textMessage(t(lang, "ltOffer.prompt"))] };
+    return { step: "lt_offer", context, messages: [skipPrompt(lang, "ltOffer.prompt")] };
   }
 
   if (step === "lt_tone") {
@@ -3097,8 +3215,13 @@ async function draftLetterStep(user: WUser, context: EngineContext, lang: BotLan
   }
 
   try {
+    // Task 39 : l'IA connaît le rédacteur (coordonnées lt_contact > CV de
+    // session > dernier CV en base) — personnalisation fidèle.
+    const contact = context.letter?.contact;
+    const sessionCv = context.cv;
     const identity = await findLatestCvIdentity(user.id);
-    const keySkills = (identity?.skills ?? [])
+    const applicantName = contact?.name || sessionCv?.fullName || identity?.fullName || (user.name !== "" ? user.name : undefined);
+    const keySkills = (identity?.skills ?? sessionCv?.skills ?? [])
       .slice(0, 10)
       .map((skill) => skill.name)
       .join(", ");
@@ -3107,7 +3230,7 @@ async function draftLetterStep(user: WUser, context: EngineContext, lang: BotLan
         jobTitle,
         company: letter.company ?? "",
         offer: letter.offer,
-        applicantName: identity?.fullName ?? (user.name !== "" ? user.name : undefined),
+        applicantName,
         keySkills: keySkills !== "" ? keySkills : undefined,
         tone: letter.tone ?? "professionnel",
         lang,

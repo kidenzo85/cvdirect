@@ -70,6 +70,9 @@ interface ManagedTemplate {
   listDescription: string;
   /** false = masqué des galeries du bot WhatsApp. */
   enabled: boolean;
+  /** Task 39 — tri définitif du propriétaire : modèle suspendu du
+   *  parcours au code (non rebasculable depuis l'interface). */
+  suspended: boolean;
 }
 
 /** Réponse GET (champ counts) — les badges d'en-tête. */
@@ -210,6 +213,7 @@ function toManagedTemplate(raw: unknown): ManagedTemplate | null {
     popular: record.popular === true,
     listDescription: typeof record.listDescription === "string" ? record.listDescription : "",
     enabled: record.enabled !== false,
+    suspended: record.suspended === true,
   };
 }
 
@@ -272,7 +276,7 @@ const TemplateCard = memo(function TemplateCard({
   return (
     <article
       role="listitem"
-      aria-label={`${meta.label} ${template.name}${template.enabled ? " — actif" : " — désactivé"}`}
+      aria-label={`${meta.label} ${template.name}${template.suspended ? " — suspendu (tri du propriétaire)" : template.enabled ? " — actif" : " — désactivé"}`}
       className={cn(
         "flex flex-col overflow-hidden rounded-xl border bg-card text-card-foreground shadow-sm transition-all",
         "focus-within:border-ring/60 focus-within:ring-ring/30 focus-within:ring-[3px]",
@@ -371,7 +375,15 @@ const TemplateCard = memo(function TemplateCard({
             </Badge>
           ) : null}
 
-          {!template.enabled ? (
+          {template.suspended ? (
+            <Badge
+              variant="outline"
+              className="px-1.5 py-0 text-[10px] font-normal text-amber-700 dark:text-amber-400"
+              title="Suspendu du parcours (tri du propriétaire) — non modifiable depuis l'interface"
+            >
+              Suspendu
+            </Badge>
+          ) : !template.enabled ? (
             <Badge
               variant="outline"
               className="px-1.5 py-0 text-[10px] font-normal text-muted-foreground/80"
@@ -383,14 +395,15 @@ const TemplateCard = memo(function TemplateCard({
           {/* Zone tactile 44 px : pseudo-élément étendu autour du Switch. */}
           <span className="ml-auto flex items-center">
             <Switch
-              checked={template.enabled}
-              disabled={pending}
+              checked={template.enabled && !template.suspended}
+              disabled={pending || template.suspended}
               onCheckedChange={() => onToggle(template)}
-              aria-label={`${template.enabled ? "Désactiver" : "Activer"} le modèle ${template.name}`}
+              aria-label={`${template.suspended ? "Modèle suspendu (non modifiable)" : `${template.enabled ? "Désactiver" : "Activer"} le modèle ${template.name}`}`}
               className={cn(
                 "relative cursor-pointer",
                 "before:absolute before:-inset-x-3.5 before:-inset-y-[13px] before:rounded-full before:content-['']",
                 "data-[state=checked]:bg-emerald-600 dark:data-[state=checked]:bg-emerald-500",
+                template.suspended && "cursor-not-allowed opacity-50",
               )}
             />
           </span>
@@ -535,12 +548,16 @@ export function TemplateManager() {
   /** « Actifs populaires seuls » : désactive tout, puis réactive les populaires. */
   const runPopularOnly = useCallback(async () => {
     if (bulkAction !== null || templates === null) return;
-    const popularIds = templates.filter((template) => template.popular).map((template) => template.id);
+    // Task 39 : les modèles SUSPENDUS (tri du propriétaire) sont exclus —
+    // ils ne peuvent être réactivés depuis l'interface (POST refusé 403).
+    const popularIds = templates
+      .filter((template) => template.popular && !template.suspended)
+      .map((template) => template.id);
     const otherActiveCount = templates.filter(
       (template) => template.enabled && !template.popular,
     ).length;
     const popularInactiveCount = templates.filter(
-      (template) => !template.enabled && template.popular,
+      (template) => !template.enabled && template.popular && !template.suspended,
     ).length;
 
     if (otherActiveCount === 0 && popularInactiveCount === 0) {

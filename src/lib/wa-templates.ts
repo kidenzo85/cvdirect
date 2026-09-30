@@ -397,17 +397,17 @@ export const WA_LETTER_TEMPLATES: WTemplateInfo[] = [
   {
     id: "standard",
     category: "lettre",
-    name: "Classique",
-    tagline: "La mise en page éprouvée des lettres formelles",
+    name: "Universel",
+    tagline: "Le modèle unique qui s'adapte à toutes les candidatures",
     description:
-      "Expéditeur et destinataire en bonne place, objet souligné, corps justifié : l'indétrônable standard français, irréprochable partout.",
-    bestFor: "Tous secteurs, toutes tailles d'entreprise",
-    styleTags: ["Classique", "Justifié", "Serif"],
+      "Modèle unique et versatile de CVDirect : bloc expéditeur complet (nom, adresse, email, téléphone), destinataire, objet souligné et corps justifié — impeccable pour toutes les candidatures, tous secteurs.",
+    bestFor: "Tous secteurs, toutes candidatures — lettre unique",
+    styleTags: ["Universel", "Justifié", "Serif"],
     accentHex: "059669",
     swatches: ["059669", "111827", "FFFFFF"],
     supportsPhoto: false,
     popular: true,
-    listDescription: "Standard français — valeur sûre partout",
+    listDescription: "Universel — toutes les candidatures",
   },
   {
     id: "lm-moderne",

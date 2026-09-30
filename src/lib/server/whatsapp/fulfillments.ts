@@ -11,7 +11,7 @@
 
 import { db } from "@/lib/server/db";
 import type { Prisma, WTransaction } from "@prisma/client";
-import { deliverPaidDocument, readContext } from "./engine";
+import { deliverPaidDocument, readContext, skipPrompt } from "./engine";
 import { normalizeBotLang, t } from "./i18n";
 import { journalOutgoing } from "./journal";
 import { journalBodyOf, type WOutMessage } from "./messages";
@@ -101,14 +101,14 @@ export async function fulfillPaidTransaction(transaction: WTransaction): Promise
           });
           await sendAndJournal(tx.userId, user.whatsappNumber, `${tx.id}:letter`, [
             textMessage(t(lang, "pack.letterOffer")),
-            textMessage(t(lang, "ltOffer.prompt")),
+            skipPrompt(lang, "ltOffer.prompt"),
           ]);
         }
       } else {
         // Achat depuis le menu offres, sans document en cours.
         await sendAndJournal(tx.userId, user.whatsappNumber, tx.id, [
           textMessage(
-            "🎁 Pack activé ! Vous avez 2 documents offerts — lancez une création quand vous voulez (menu → CV, lettre ou demande).",
+            "🎁 Pack activé ! Vous avez 2 documents offerts — lancez une création quand vous voulez (menu → CV ou lettre).",
           ),
         ]);
       }
