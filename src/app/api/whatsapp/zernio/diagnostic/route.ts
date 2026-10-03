@@ -145,6 +145,18 @@ function isProbeEvent(eventName: string): boolean {
   return eventName.startsWith("Sonde");
 }
 
+/** Task 40 — erreurs Meta causées par la FENÊTRE de service 24 h fermée :
+ * « Re-engagement message » (livraison rejetée) ou « must start with an
+ * approved template » (création de conversation rejetée). Ce ne sont PAS
+ * des pannes de la chaîne — c'est la POLITIQUE WhatsApp (le bot ne peut
+ * pas initier hors fenêtre) : elles deviennent un warning explicite et le
+ * verdict « écrivez bonjour », jamais un « goulot identifié ». */
+const WINDOW_ERROR_PATTERN = /re-?engagement|must start with an approved template/i;
+
+function isWindowError(detail: string): boolean {
+  return WINDOW_ERROR_PATTERN.test(detail);
+}
+
 /** Lecture défensive d'un champ chaîne d'un message brut Zernio. */
 function rawStr(value: unknown): string {
   return typeof value === "string" ? value : "";
@@ -470,13 +482,30 @@ export async function GET(request: Request): Promise<Response> {
   // L5 — envoi de la réponse.
   const lastSendError = sendEvents.find((entry) => entry.status === "error") ?? null;
   const lastSendOk = sendEvents.find((entry) => entry.status === "ok") ?? null;
+  /** L5 en warn « fenêtre fermée » : le verdict ne doit PAS le désigner
+   * comme goulot — la cause est la politique WhatsApp, l'action est
+   * « écrivez bonjour » (portée par la carte Fenêtre 24 h). */
+  let l5WindowWarn = false;
   if (lastSendError !== null && (lastSendOk === null || lastSendError.createdAt > lastSendOk.createdAt)) {
-    linkStates.L5 = {
-      ok: false,
-      state: "error",
-      summary: `Dernier envoi en échec (HTTP ${lastSendError.httpStatus ?? "?"})`,
-      detail: `${lastSendError.event} — ${lastSendError.detail}`,
-    };
+    if (isWindowError(lastSendError.detail)) {
+      l5WindowWarn = true;
+      linkStates.L5 = {
+        ok: false,
+        state: "warn",
+        summary: "Envoi bloqué — fenêtre WhatsApp 24 h fermée",
+        detail:
+          `WhatsApp interdit au bot d'initier la conversation hors fenêtre 24 h ` +
+          `(cause Meta : « ${lastSendError.detail.slice(0, 180)} »). ` +
+          `Écrivez « bonjour » au bot depuis votre téléphone : la fenêtre se rouvrira pour 24 h et les envois repartiront aussitôt.`,
+      };
+    } else {
+      linkStates.L5 = {
+        ok: false,
+        state: "error",
+        summary: `Dernier envoi en échec (HTTP ${lastSendError.httpStatus ?? "?"})`,
+        detail: `${lastSendError.event} — ${lastSendError.detail}`,
+      };
+    }
   } else if (lastSendOk !== null) {
     linkStates.L5 = {
       ok: true,
@@ -517,7 +546,12 @@ export async function GET(request: Request): Promise<Response> {
     { id: "L5", label: "Envoi de la réponse", icon: "send" },
   ];
   const blocked = LINK_LABELS.find((link) => linkStates[link.id]?.state === "error") ?? null;
-  const warn = blocked === null ? LINK_LABELS.find((link) => linkStates[link.id]?.state === "warn") ?? null : null;
+  // Le warn L5 « fenêtre fermée » n'est PAS un goulot : le verdict bascule
+  // sur l'action réelle (« écrivez bonjour ») portée par serviceWindow.
+  const warn =
+    blocked === null && !l5WindowWarn
+      ? LINK_LABELS.find((link) => linkStates[link.id]?.state === "warn") ?? null
+      : null;
   const culprit = blocked ?? warn;
   const verdict = culprit
     ? {
@@ -528,7 +562,7 @@ export async function GET(request: Request): Promise<Response> {
           | "error"
           | "attention",
       }
-    : serviceWindow?.state === "closed"
+    : serviceWindow?.state === "closed" || l5WindowWarn
       ? {
           // Task 40 — LA vérité actionnable du sandbox : la chaîne est
           // prête, mais WhatsApp exige que l'UTILISATEUR écrive d'abord
@@ -538,11 +572,13 @@ export async function GET(request: Request): Promise<Response> {
           action:
             `Aucun maillon en échec, mais la fenêtre WhatsApp de 24 h est FERMÉE ` +
             `(dernier message entrant ${
-              serviceWindow.lastIncomingAt !== null ? frSince(serviceWindow.lastIncomingAt) : "jamais"
+              serviceWindow !== null && serviceWindow.lastIncomingAt !== null
+                ? frSince(serviceWindow.lastIncomingAt)
+                : "jamais"
             }) : ` +
             `WhatsApp interdit au bot d'initier la conversation${
-              serviceWindow.reengagementFailed
-                ? " — Meta a déjà rejeté un envoi (« Re-engagement message ») : preuve directe"
+              (serviceWindow?.reengagementFailed ?? false) || l5WindowWarn
+                ? " — Meta a déjà rejeté un envoi du bot : preuve directe"
                 : ""
             }. ` +
             `Ouvrez WhatsApp sur votre téléphone et envoyez « bonjour » au numéro sandbox : le bot répondra aussitôt ` +
