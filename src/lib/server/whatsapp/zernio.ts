@@ -202,6 +202,11 @@ async function zernioRequest(
     logKind?: "send" | "sandbox";
     /** Téléphone associé à l'appel journalisé, si connu. */
     logPhone?: string;
+    /** Libellé d'événement dédié (Task 40) : distingue les POST de SONDE
+     * (variantes carousel volontairement rejetables) des envois du
+     * MOTEUR — le diagnostic de chaîne doit désigner le GOULOT RÉEL,
+     * pas le rejet attendu d'une variante expérimentale. */
+    logEvent?: string;
   } = {},
 ): Promise<ZernioResponse> {
   if (!isSendConfigured()) return { ok: false, status: 0, data: null };
@@ -232,7 +237,7 @@ async function zernioRequest(
         kind: options.logKind,
         stage: options.logKind === "sandbox" ? "lifecycle" : "5-send",
         status: response.ok ? "ok" : "error",
-        event: `${method} ${path}`.slice(0, 80),
+        event: (options.logEvent ?? `${method} ${path}`).slice(0, 80),
         phone: options.logPhone,
         httpStatus: response.status,
         durationMs: Date.now() - startedAt,
@@ -250,7 +255,7 @@ async function zernioRequest(
         kind: options.logKind,
         stage: options.logKind === "sandbox" ? "lifecycle" : "5-send",
         status: "error",
-        event: `${method} ${path}`.slice(0, 80),
+        event: (options.logEvent ?? `${method} ${path}`).slice(0, 80),
         phone: options.logPhone,
         httpStatus: 0,
         durationMs: Date.now() - startedAt,
@@ -441,11 +446,15 @@ interface ConversationMessagePayload {
 /** POST /inbox/conversations/{id}/messages — canal riche (boutons, quick
  * replies, médias, carousel interactif). Ne lève JAMAIS ; RETOURNE la
  * réponse Zernio brute ({ ok, status, data }) pour que l'appelant puisse
- * réagir à un échec HTTP (repli garanti du carousel, Task 34-b). */
+ * réagir à un échec HTTP (repli garanti du carousel, Task 34-b).
+ * Task 40 : `logEvent` optionnel marque l'appel comme SONDE dans le
+ * journal (les rejets attendus des variantes expérimentales ne doivent
+ * pas être pris pour le goulot de la chaîne par le diagnostic). */
 async function postConversationMessage(
   conversationId: string,
   payload: ConversationMessagePayload,
   phone?: string,
+  options: { logEvent?: string } = {},
 ): Promise<ZernioResponse> {
   // Spec Zernio : `interactive` ne coexiste PAS avec le champ texte haut
   // niveau — le message interactif part seul (sinon deux corps pour un
@@ -467,6 +476,7 @@ async function postConversationMessage(
     json: body,
     logKind: "send",
     logPhone: phone,
+    ...(options.logEvent !== undefined ? { logEvent: options.logEvent } : {}),
   });
   if (!result.ok) {
     console.error(
@@ -1654,6 +1664,11 @@ export async function sendZernioTestCarousel(
     effectiveConversationId,
     { accountId, interactive },
     normalized,
+    // Task 40 : libellé SONDE — le rejet attendu d'une variante
+    // expérimentale ne doit JAMAIS être désigné « goulot de la chaîne »
+    // par le diagnostic (vécu réel : 4 jours de faux « Envoi de la
+    // réponse en échec » après la sonde cta_qr rejetée du 29/09).
+    { logEvent: `Sonde carousel (${variant}) — POST interactif sans repli` },
   );
   if (!result.ok) {
     return {

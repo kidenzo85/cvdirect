@@ -24,8 +24,10 @@ import { formatZodError, getClientIp, jsonError, jsonOk, readJsonBody } from "@/
 import { consumeRateLimit } from "@/lib/server/rate-limit";
 import { canonWaPhoneDigits } from "@/lib/server/whatsapp/phones";
 import {
+  fetchZernioInboxMessages,
   isSendConfigured,
   listSandboxSessions,
+  resolveZernioConversationId,
   sendZernioTestCarousel,
   type CarouselProbeVariant,
 } from "@/lib/server/whatsapp/zernio";
@@ -46,12 +48,58 @@ const bodySchema = z.object({
 });
 
 const TEST_NOTE =
-  "Carousel de test envoyé (3 cartes : Sobre, Moderne, Créatif) — vérifiez le téléphone puis « Messages livrés » " +
+  "Carousel de test envoyé (3 cartes : Créatif, Exécutif, Technique) — vérifiez le téléphone puis « Messages livrés » " +
   "pour voir ce que Zernio a réellement délivré (un refus carousel dégrade en liste : événement carousel-degraded dans le journal).";
 
 const PROBE_NOTE =
   "Sonde envoyée (variante expérimentale, sans repli) — lisez « Messages livrés » : un type « carousel » prouve la " +
   "forme acceptée ; un type « text » (ou une erreur ci-dessus) l’élimine.";
+
+/** Task 40 — relit l'inbox juste après l'envoi : Zernio peut ACCEPTER le
+ * POST (HTTP 200) tandis que Meta REJETTE la livraison (« Re-engagement
+ * message » = fenêtre de service 24 h fermée). Sans cette relecture, la
+ * route répond « ok » et l'envoi n'arrive JAMAIS au téléphone — vécu
+ * réel : « le test ne fonctionne plus ». ~2,5 s de latence acceptée. */
+async function detectReengagement(
+  phone: string,
+): Promise<{ windowClosed: boolean; deliveryStatus: string }> {
+  await new Promise((resolve) => setTimeout(resolve, 2_500));
+  const conversationId = await resolveZernioConversationId(phone);
+  if (conversationId === null) return { windowClosed: false, deliveryStatus: "" };
+  const inbox = await fetchZernioInboxMessages(conversationId, 5);
+  if (!inbox.ok || inbox.messages === null) return { windowClosed: false, deliveryStatus: "" };
+  for (let index = inbox.messages.length - 1; index >= 0; index -= 1) {
+    const entry = inbox.messages[index];
+    const record =
+      typeof entry === "object" && entry !== null && !Array.isArray(entry)
+        ? (entry as Record<string, unknown>)
+        : null;
+    if (record === null) continue;
+    if (typeof record.direction === "string" && record.direction !== "outgoing") continue;
+    const status = typeof record.deliveryStatus === "string" ? record.deliveryStatus : "";
+    const rawError = record.deliveryError;
+    const errorText =
+      typeof rawError === "string"
+        ? rawError
+        : typeof rawError === "object" && rawError !== null
+          ? `${typeof (rawError as Record<string, unknown>).title === "string" ? (rawError as Record<string, unknown>).title : ""} ${
+              typeof (rawError as Record<string, unknown>).message === "string"
+                ? (rawError as Record<string, unknown>).message
+                : ""
+            }`
+          : "";
+    if (status === "failed" && /re-?engagement/i.test(errorText)) {
+      return { windowClosed: true, deliveryStatus: status };
+    }
+    return { windowClosed: false, deliveryStatus: status };
+  }
+  return { windowClosed: false, deliveryStatus: "" };
+}
+
+const WINDOW_NOTE =
+  "Carousel ACCEPTÉ par Zernio mais REJETÉ par WhatsApp à la livraison (fenêtre 24 h fermée — « Re-engagement ») : " +
+  "il n'arrivera PAS sur le téléphone. Écrivez « bonjour » au bot depuis WhatsApp (cela rouvre la fenêtre 24 h), " +
+  "puis relancez le test.";
 
 export async function POST(request: Request): Promise<Response> {
   // Envoi WhatsApp RÉEL (3 images générées + POST Zernio) : garde-fou
@@ -106,6 +154,21 @@ export async function POST(request: Request): Promise<Response> {
   const result = await sendZernioTestCarousel(phone, variant);
   if (!result.ok) {
     return jsonError(result.error ?? "Carousel de test impossible.", 502);
+  }
+
+  // Task 40 — vérification de la livraison RÉELLE (seul le parcours
+  // standard est concerné : les sondes se lisent via « Messages livrés »).
+  if (variant === "quick_reply") {
+    const check = await detectReengagement(phone);
+    if (check.windowClosed) {
+      return jsonOk({
+        phone,
+        conversationId: result.conversationId,
+        variant,
+        windowClosed: true,
+        note: WINDOW_NOTE,
+      });
+    }
   }
 
   return jsonOk({

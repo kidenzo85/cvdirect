@@ -27,11 +27,13 @@ import { formatZodError, getClientIp, jsonError, jsonOk, readJsonBody } from "@/
 import { consumeRateLimit } from "@/lib/server/rate-limit";
 import { eventLogOrigin } from "@/lib/server/whatsapp/event-log";
 import {
+  fetchZernioInboxMessages,
   isSendConfigured,
   listInboxConversations,
   listSandboxSessions,
   listWebhookDeliveryLogs,
   listWebhooks,
+  resolveZernioConversationId,
   testWebhook,
 } from "@/lib/server/whatsapp/zernio";
 
@@ -73,7 +75,29 @@ interface DiagnosticResponse {
   deliveriesTotal: number;
   links: { id: string; label: string; icon: string }[];
   linkStates: Record<string, LinkState>;
-  verdict: { blockedLink: string | null; headline: string; action: string };
+  /** Task 40 — fenêtre de service WhatsApp 24 h : depuis le DERNIER
+   * message ENTRANT de la conversation de la session active. Hors
+   * fenêtre, Meta REJETTE tout envoi non-template (« Re-engagement
+   * message ») : le bot ne peut PAS initier. C'est LA cause nº 1 du
+   * « le test ne fonctionne plus » en sandbox — l'exposer rend le
+   * verdict actionnable au lieu de faire croire à une panne. */
+  serviceWindow:
+    | {
+        state: "open" | "closed" | "unknown";
+        lastIncomingAt: string | null;
+        lastIncomingPreview: string;
+        reengagementFailed: boolean;
+        note: string;
+      }
+    | null;
+  verdict: {
+    blockedLink: string | null;
+    headline: string;
+    action: string;
+    /** "error" (maillon cassé) | "attention" (rien de cassé mais une
+     * action utilisateur requise — fenêtre fermée) | "info" (tout va). */
+    level?: "error" | "attention" | "info";
+  };
   events: {
     id: string;
     kind: string;
@@ -112,6 +136,85 @@ function frSince(iso: string): string {
   const hours = Math.round(minutes / 60);
   if (hours < 48) return `il y a ${hours} h`;
   return `il y a ${Math.round(hours / 24)} j`;
+}
+
+/** Task 40 — les événements de SONDE (variantes carousel volontairement
+ * rejetables) ne comptent PAS dans l'état L5 : un rejet ATTENDU d'une
+ * variante expérimentale n'est pas le goulot de la chaîne. */
+function isProbeEvent(eventName: string): boolean {
+  return eventName.startsWith("Sonde");
+}
+
+/** Lecture défensive d'un champ chaîne d'un message brut Zernio. */
+function rawStr(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+/** Task 40 — fenêtre de service WhatsApp 24 h de la conversation de la
+ * session active : dernier message ENTRANT < 24 h → ouverte ; sinon
+ * fermée (Meta rejette « Re-engagement » tout envoi non-template). Le
+ * statut « failed » + erreur re-engagement du dernier sortant prouve
+ * le rejet déjà survenu. Défensif : toute erreur de lecture → unknown. */
+async function readServiceWindow(
+  sessionPhone: string,
+): Promise<DiagnosticResponse["serviceWindow"]> {
+  const phone = rawStr(sessionPhone).replace(/\D/g, "");
+  if (phone === "") return null;
+  const conversationId = await resolveZernioConversationId(phone);
+  if (conversationId === null) {
+    return {
+      state: "unknown",
+      lastIncomingAt: null,
+      lastIncomingPreview: "",
+      reengagementFailed: false,
+      note: "Aucune conversation Zernio pour ce numéro — la fenêtre s'ouvrira dès le premier message envoyé au bot.",
+    };
+  }
+  const inbox = await fetchZernioInboxMessages(conversationId, 25);
+  if (!inbox.ok || inbox.messages === null) return null;
+  let lastIncoming: { createdAt: string; textPreview: string } | null = null;
+  let reengagementFailed = false;
+  for (const entry of inbox.messages) {
+    const record =
+      typeof entry === "object" && entry !== null && !Array.isArray(entry)
+        ? (entry as Record<string, unknown>)
+        : null;
+    if (record === null) continue;
+    const direction = rawStr(record.direction);
+    if (direction === "incoming") {
+      lastIncoming = {
+        createdAt: rawStr(record.createdAt),
+        textPreview: rawStr(record.message).trim().slice(0, 80),
+      };
+    } else if (direction === "outgoing") {
+      const status = rawStr(record.deliveryStatus);
+      const rawError = (record as { deliveryError?: unknown }).deliveryError;
+      const errorText =
+        typeof rawError === "string"
+          ? rawError
+          : typeof rawError === "object" && rawError !== null
+            ? `${rawStr((rawError as Record<string, unknown>).title)} ${rawStr(
+                (rawError as Record<string, unknown>).message,
+              )}`
+            : "";
+      if (status === "failed" && /re-?engagement/i.test(errorText)) reengagementFailed = true;
+    }
+  }
+  const lastIncomingAt = lastIncoming?.createdAt ?? null;
+  const time = lastIncomingAt !== null ? Date.parse(lastIncomingAt) : NaN;
+  const open = Number.isFinite(time) && Date.now() - time < 24 * 60 * 60 * 1000;
+  return {
+    state: open ? "open" : "closed",
+    lastIncomingAt,
+    lastIncomingPreview: lastIncoming?.textPreview ?? "",
+    reengagementFailed,
+    note: open
+      ? `Ouverte — dernier message entrant ${frSince(lastIncomingAt ?? "")} : le bot peut répondre librement.`
+      : `Fermée — dernier message entrant ${
+          lastIncomingAt !== null ? frSince(lastIncomingAt) : "jamais"
+        }. WhatsApp interdit au bot d'initier une conversation : écrivez « bonjour » au bot depuis votre téléphone pour rouvrir la fenêtre 24 h.` +
+          (reengagementFailed ? " Meta a déjà rejeté un envoi du bot (« Re-engagement ») : preuve directe." : ""),
+  };
 }
 
 // ------------------------------------------------------------
@@ -194,7 +297,9 @@ export async function GET(request: Request): Promise<Response> {
   }
 
   // ----- L3/L4/L5 : WEventLog (base Neon — local ET production Vercel)
-  const [recentEvents, engineEvents, sendEvents, recentMessages] = await Promise.all([
+  // Task 40 : les POST de SONDE (rejets attendus de variantes carousel)
+  // sont EXCLUS du pool L5 — ils ne sont pas des échecs du parcours réel.
+  const [recentEvents, engineEvents, sendEventsRaw, recentMessages] = await Promise.all([
     db.wEventLog.findMany({ orderBy: { createdAt: "desc" }, take: 30 }).catch(() => []),
     db.wEventLog
       .findMany({ where: { stage: "4-engine" }, orderBy: { createdAt: "desc" }, take: 10 })
@@ -210,6 +315,7 @@ export async function GET(request: Request): Promise<Response> {
       })
       .catch(() => []),
   ]);
+  const sendEvents = sendEventsRaw.filter((entry) => !isProbeEvent(entry.event));
 
   const events: DiagnosticResponse["events"] = recentEvents.map((entry) => ({
     id: entry.id,
@@ -387,6 +493,12 @@ export async function GET(request: Request): Promise<Response> {
     };
   }
 
+  // ----- Task 40 : fenêtre WhatsApp 24 h de la conversation active -----
+  const serviceWindow =
+    sendConfigured && session !== null && session.status === "active"
+      ? await readServiceWindow(session.phoneE164).catch(() => null)
+      : null;
+
   // ----- Verdict global : premier maillon cassé = goulot -----
   // (l'erreur inbox éventuelle est repliée dans L1 AVANT le verdict)
   if (inboxError !== "" && linkStates.L1.state !== "error") {
@@ -412,13 +524,38 @@ export async function GET(request: Request): Promise<Response> {
         blockedLink: culprit.id,
         headline: `Goulot identifié : ${culprit.label}`,
         action: linkStates[culprit.id]?.detail ?? "",
+        level: (linkStates[culprit.id]?.state === "warn" ? "attention" : "error") as
+          | "error"
+          | "attention",
       }
-    : {
-        blockedLink: null,
-        headline: "Chaîne saine jusqu'au dernier maillon vérifié",
-        action:
-          "Aucun maillon en échec. Si le téléphone reste muet, envoyez « Bonjour » au numéro sandbox et surveillez cette carte — chaque étape s'allume en temps réel.",
-      };
+    : serviceWindow?.state === "closed"
+      ? {
+          // Task 40 — LA vérité actionnable du sandbox : la chaîne est
+          // prête, mais WhatsApp exige que l'UTILISATEUR écrive d'abord
+          // (fenêtre 24 h) — sinon tout envoi du bot est rejeté Meta.
+          blockedLink: null,
+          headline: "Chaîne prête — écrivez « bonjour » au bot",
+          action:
+            `Aucun maillon en échec, mais la fenêtre WhatsApp de 24 h est FERMÉE ` +
+            `(dernier message entrant ${
+              serviceWindow.lastIncomingAt !== null ? frSince(serviceWindow.lastIncomingAt) : "jamais"
+            }) : ` +
+            `WhatsApp interdit au bot d'initier la conversation${
+              serviceWindow.reengagementFailed
+                ? " — Meta a déjà rejeté un envoi (« Re-engagement message ») : preuve directe"
+                : ""
+            }. ` +
+            `Ouvrez WhatsApp sur votre téléphone et envoyez « bonjour » au numéro sandbox : le bot répondra aussitôt ` +
+            `et la fenêtre se rouvrira pour 24 h.`,
+          level: "attention" as const,
+        }
+      : {
+          blockedLink: null,
+          headline: "Chaîne saine jusqu'au dernier maillon vérifié",
+          action:
+            "Aucun maillon en échec. Si le téléphone reste muet, envoyez « Bonjour » au numéro sandbox et surveillez cette carte — chaque étape s'allume en temps réel.",
+          level: "info" as const,
+        };
 
   const body: DiagnosticResponse = {
     generatedAt: new Date().toISOString(),
@@ -433,6 +570,7 @@ export async function GET(request: Request): Promise<Response> {
     deliveriesTotal,
     links: LINK_LABELS,
     linkStates,
+    serviceWindow,
     verdict,
     events,
     recentMessages: recentMessages.map((message) => ({

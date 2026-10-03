@@ -29,6 +29,7 @@ import {
   GalleryHorizontal,
   Inbox,
   Loader2,
+  MessageCircle,
   Phone,
   RefreshCw,
   Send,
@@ -92,7 +93,25 @@ interface DiagnosticResponse {
   deliveriesTotal: number;
   links: { id: string; label: string; icon: string }[];
   linkStates: Record<string, LinkStateInfo>;
-  verdict: { blockedLink: string | null; headline: string; action: string };
+  /** Task 40 — fenêtre de service WhatsApp 24 h de la conversation de la
+   * session active (cause nº 1 du « le test ne fonctionne plus » en
+   * sandbox : Meta rejette tout envoi du bot hors fenêtre). */
+  serviceWindow:
+    | {
+        state: "open" | "closed" | "unknown";
+        lastIncomingAt: string | null;
+        lastIncomingPreview: string;
+        reengagementFailed: boolean;
+        note: string;
+      }
+    | null;
+  verdict: {
+    blockedLink: string | null;
+    headline: string;
+    action: string;
+    /** "error" | "attention" (action utilisateur requise) | "info". */
+    level?: "error" | "attention" | "info";
+  };
   events: DiagnosticEvent[];
   recentMessages: { direction: string; kind: string; createdAt: string }[];
 }
@@ -171,6 +190,9 @@ interface CarouselTestResponse {
   phone: string;
   conversationId: string | null;
   note: string;
+  /** Task 40 — true quand Meta a rejeté la livraison (« Re-engagement » :
+   * fenêtre 24 h fermée) : le carousel n'arrivera PAS sur le téléphone. */
+  windowClosed?: boolean;
 }
 
 /** Message SANITISÉ de l'inbox Zernio (GET /api/whatsapp/zernio/inbox). */
@@ -235,6 +257,7 @@ async function carouselTestPost(phone: string, timeoutMs = 30_000): Promise<ApiR
       phone?: string;
       conversationId?: string | null;
       note?: string;
+      windowClosed?: boolean;
     }>(response);
     if (!response.ok || body?.ok === false) {
       return { ok: false, error: fetchError(response, body) };
@@ -245,6 +268,7 @@ async function carouselTestPost(phone: string, timeoutMs = 30_000): Promise<ApiR
         phone: typeof body?.phone === "string" ? body.phone : phone.trim(),
         conversationId: typeof body?.conversationId === "string" ? body.conversationId : null,
         note: typeof body?.note === "string" ? body.note : "",
+        ...(body?.windowClosed === true ? { windowClosed: true } : {}),
       },
     };
   } catch (error) {
@@ -386,9 +410,13 @@ function formatDay(iso: string): string {
 function CarouselLiveSection({
   sendConfigured,
   sessionPhone,
+  onSent,
 }: {
   sendConfigured: boolean;
   sessionPhone: string;
+  /** Task 40 — rappel au parent après un envoi (rafraîchit le verdict,
+  * p.ex. la détection « fenêtre 24 h fermée » vient d'apparaître). */
+  onSent?: () => void;
 }) {
   const [phoneInput, setPhoneInput] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
@@ -442,16 +470,24 @@ function CarouselLiveSection({
       // Le numéro canonique résolu par le serveur remplace la saisie
       // (session sandbox active si le champ était vide).
       if (result.data.phone !== "") setPhoneInput(result.data.phone);
-      toast.success("Carousel de test envoyé 🎠", { description: result.data.note });
+      if (result.data.windowClosed === true) {
+        // Task 40 — Zernio a ACCEPTÉ le POST mais Meta a rejeté la
+        // livraison : sans cet avertissement, l'utilisateur croit à
+        // une panne (« le test ne fonctionne plus »).
+        toast.warning("Fenêtre WhatsApp 24 h fermée", { description: result.data.note });
+      } else {
+        toast.success("Carousel de test envoyé 🎠", { description: result.data.note });
+      }
       // Les messages livrés apparaissent côté Zernio sous ~2-5 s : double
       // lecture différée pour capturer le résultat réellement délivré.
       setTimeout(() => void loadInbox(result.data.phone), 2_500);
       setTimeout(() => void loadInbox(result.data.phone), 7_000);
+      onSent?.();
     } else {
       toast.error("Carousel de test impossible", { description: result.error });
     }
     if (mounted.current) setSending(false);
-  }, [loadInbox, phone, sending]);
+  }, [loadInbox, onSent, phone, sending]);
 
   if (!sendConfigured) {
     return (
@@ -702,7 +738,10 @@ export function ChainDiagnosticPanel() {
 
   const verdict = data?.verdict ?? null;
   const verdictState = verdict?.blockedLink ? data?.linkStates[verdict.blockedLink]?.state : "ok";
-  const verdictIsWarn = verdictState === "warn";
+  // Task 40 — niveau « attention » (rien de cassé mais une action
+  // utilisateur requise, p.ex. fenêtre 24 h fermée) → ambre, pas vert.
+  const verdictIsWarn = verdictState === "warn" || verdict?.level === "attention";
+  const serviceWindow = data?.serviceWindow ?? null;
 
   return (
     <section
@@ -763,15 +802,17 @@ export function ChainDiagnosticPanel() {
             <p
               className={cn(
                 "flex items-center gap-2 text-sm font-semibold",
-                verdict?.blockedLink
-                  ? verdictIsWarn
-                    ? "text-amber-700 dark:text-amber-300"
-                    : "text-red-700 dark:text-red-400"
-                  : "text-emerald-700 dark:text-emerald-300",
+                verdictIsWarn
+                  ? "text-amber-700 dark:text-amber-300"
+                  : verdict?.blockedLink
+                    ? "text-red-700 dark:text-red-400"
+                    : "text-emerald-700 dark:text-emerald-300",
               )}
             >
               {verdict?.blockedLink ? (
                 <AlertTriangle className="size-4 shrink-0" aria-hidden="true" />
+              ) : verdict?.level === "attention" ? (
+                <MessageCircle className="size-4 shrink-0" aria-hidden="true" />
               ) : (
                 <Check className="size-4 shrink-0" aria-hidden="true" />
               )}
@@ -781,6 +822,67 @@ export function ChainDiagnosticPanel() {
               <p className="text-xs leading-relaxed text-muted-foreground">{verdict.action}</p>
             ) : null}
           </div>
+
+          {/* ---- Task 40 : fenêtre WhatsApp 24 h — LA réponse au « le test ne
+               fonctionne plus » : Meta rejette tout envoi du bot tant que
+               l'utilisateur n'a pas écrit dans les 24 dernières heures. ---- */}
+          {serviceWindow !== null ? (
+            <div
+              className={cn(
+                "flex flex-col gap-1.5 rounded-lg border p-3",
+                serviceWindow.state === "open"
+                  ? "border-emerald-600/25 bg-emerald-600/5"
+                  : "border-amber-600/30 bg-amber-600/5",
+              )}
+              role="status"
+              aria-live="polite"
+            >
+              <p className="flex flex-wrap items-center gap-2 text-xs font-semibold">
+                <MessageCircle
+                  className={cn(
+                    "size-3.5 shrink-0",
+                    serviceWindow.state === "open"
+                      ? "text-emerald-700 dark:text-emerald-300"
+                      : "text-amber-700 dark:text-amber-300",
+                  )}
+                  aria-hidden="true"
+                />
+                <span
+                  className={cn(
+                    "uppercase tracking-wide",
+                    serviceWindow.state === "open"
+                      ? "text-emerald-700 dark:text-emerald-300"
+                      : "text-amber-700 dark:text-amber-300",
+                  )}
+                >
+                  Fenêtre WhatsApp 24 h :
+                </span>
+                <span className="font-semibold text-foreground">
+                  {serviceWindow.state === "open" ? "OUVERTE" : serviceWindow.state === "closed" ? "FERMÉE" : "INCONNUE"}
+                </span>
+                {serviceWindow.reengagementFailed ? (
+                  <span
+                    className="rounded bg-red-600/10 px-1.5 py-0.5 text-[10px] font-semibold text-red-700 dark:text-red-400"
+                    title="Meta a déjà rejeté un envoi du bot hors fenêtre"
+                  >
+                    Re-engagement prouvé
+                  </span>
+                ) : null}
+              </p>
+              <p className="text-xs leading-relaxed text-muted-foreground">{serviceWindow.note}</p>
+              {serviceWindow.state === "closed" && data.sandboxNumber !== "" ? (
+                <a
+                  href={`https://wa.me/${data.sandboxNumber.replace(/\D/g, "")}?text=${encodeURIComponent("bonjour")}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="mt-0.5 inline-flex h-9 w-fit cursor-pointer items-center gap-1.5 rounded-md border border-amber-600/40 bg-amber-600/10 px-3 text-xs font-semibold text-amber-800 transition-colors hover:bg-amber-600/20 dark:text-amber-200"
+                >
+                  <MessageCircle className="size-3.5" aria-hidden="true" />
+                  Écrire « bonjour » au bot — ouvrir WhatsApp
+                </a>
+              ) : null}
+            </div>
+          ) : null}
 
           {/* ---- Les 5 maillons ---- */}
           <ol className="flex flex-col gap-1.5" aria-label="État des maillons de la chaîne">
@@ -894,6 +996,14 @@ export function ChainDiagnosticPanel() {
                     <span className={cn("font-semibold", EVENT_STATUS_CLASSES[event.status] ?? "")}>
                       {event.status}
                     </span>
+                    {event.event.startsWith("Sonde") ? (
+                      <span
+                        className="rounded bg-amber-600/10 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-amber-700 dark:text-amber-300"
+                        title="Sonde expérimentale (variante volontairement testable) — son rejet éventuel est ATTENDU et ne compte pas dans le diagnostic de la chaîne."
+                      >
+                        sonde
+                      </span>
+                    ) : null}
                     {event.event ? (
                       <span className="font-mono text-[10px] text-muted-foreground">{event.event}</span>
                     ) : null}
@@ -915,6 +1025,7 @@ export function ChainDiagnosticPanel() {
           <CarouselLiveSection
             sendConfigured={data.sendConfigured}
             sessionPhone={data.session?.status === "active" ? data.session.phoneE164 : ""}
+            onSent={() => void load({ silent: true })}
           />
         </>
       ) : null}
