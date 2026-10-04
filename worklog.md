@@ -2781,3 +2781,20 @@ Stage Summary:
 - ACTION UTILISATEUR REQUISE : (1) créer la clé sur https://platform.deepseek.com → API Keys (créditer un peu de solde) ; (2) l'injecter en sandbox : printf 'DEEPSEEK_API_KEY=sk-...\n' | bash scripts/env-inject.sh puis relancer bun run dev ; (3) l'ajouter dans Vercel → Settings → Environment Variables (DEEPSEEK_API_KEY) et redéployer — OPENROUTER_API_KEY peut y être supprimée (devenue inutile). Sans clé : repli z-ai transparent (le service reste 100 % fonctionnel).
 - DEEPSEEK_MODEL=deepseek-reasoner disponible pour des réponses plus réfléchies (plus lent) ; défaut = deepseek-chat (le plus rapide).
 - Sonde réutilisable supprimée ; captures 42-*.png archivées ; aucune route API changée dans ses formes stables ; aucune migration DB.
+
+---
+Task ID: 43
+Agent: Z.ai Code (lead)
+Task: Activation de l'API officielle DeepSeek avec la clé fournie par l'utilisateur — modèle unique deepseek-chat (le plus rapide).
+
+Work Log:
+- INJECTION SÉCURISÉE : printf | bash scripts/env-inject.sh → DEEPSEEK_API_KEY + DEEPSEEK_MODEL=deepseek-chat fusionnés dans .env (le script ne journalise que les NOMS de clés) ; maîtres recréés (db/env.master + ~/.cvdirect-env.master, 132 o) → protégés contre la prochaine purge plateforme par env-guard.sh au boot.
+- RECHARGEMENT À CHAUD : Next.js a détecté le changement (« Reload env: .env » dans dev.log) SANS redémarrage ; GET /status → ai.chat { deepseek: true, model: "deepseek-chat", lastProvider: null, lastError: null } — la clé est dans le process du serveur actif.
+- TESTS RÉELS END-TO-END (clé de prod, temps totaux mesurés) : POST /api/ai/improve-text → HTTP 200 · 1,30 s ; POST /api/ai/cover-letter (lettre complète 4 paragraphes, JSON conforme) → HTTP 200 · ~2,5 s ; 2e lettre → 2,56 s ; POST /api/ai/cv-summary → HTTP 200 · 1,37 s. Vérification du fournisseur APRÈS chaque appel : lastProvider="deepseek", lastError=null — ce n'est PAS le repli z-ai qui répond.
+- QA NAVIGATEUR (agent-browser) : onglet Bot WhatsApp → panneau Zernio → carte « 🤖 RELAIS IA » = « DeepSeek configuré (deepseek-chat) » + « Dernier fournisseur utilisé : DeepSeek » ; 0 erreur page ; capture audit-screenshots/43-relais-ia-deepseek-actif.png ; navigateur fermé.
+- NOTE ENVIRONNEMENT : GROQ_API_KEY reste perdue (purge documentée Task 25-c — seul le DeepSeek a été réinjecté aujourd'hui) → les vocaux WhatsApp passent par le repli z-ai ASR + barrière anti-charabia ; le re-fournir réactiverait Groq Whisper en palier 1.
+
+Stage Summary:
+- DEEPSEEK OFFICIEL ACTIF EN SANDBOX : toutes les générations IA (lettres, accroches, extraction, sublimation, i18n LLM) passent désormais par api.deepseek.com en modèle deepseek-chat UNIQUE — vitesses mesurées 1,3-2,6 s de bout en bout (vs jusqu'à 70 s de budget avec la file OpenRouter :free).
+- RESTE À FAIRE CÔTÉ PRODUCTION : ajouter DEEPSEEK_API_KEY dans Vercel → Settings → Environment Variables puis redéployer (le code est déjà poussé en Task 42) ; OPENROUTER_API_KEY peut y être supprimée.
+- .env sandbox durable : maîtres reconstruits, env-guard restaure la clé à chaque boot (testé par le design du script, journal db/env-guard.log).
