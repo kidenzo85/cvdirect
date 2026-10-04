@@ -84,16 +84,19 @@ export const BOT_STRINGS = {
   },
   "welcome.listTitle": { fr: "Nos services", en: "Our services", es: "Nuestros servicios", pt: "Nossos serviços", it: "I nostri servizi", de: "Unsere Leistungen", ar: "خدماتنا" },
   "welcome.opt.cv": { fr: "📄 Créer un CV", en: "📄 Create a CV", es: "📄 Crear un CV", pt: "📄 Criar um currículo", it: "📄 Crea un CV", de: "📄 Lebenslauf erstellen", ar: "📄 إنشاء سيرة ذاتية" },
-  "welcome.opt.cv.desc": { fr: "{{count}} modèles — {{price}} {{currency}}", en: "{{count}} templates — {{price}} {{currency}}", es: "{{count}} plantillas — {{price}} {{currency}}", pt: "{{count}} modelos — {{price}} {{currency}}", it: "{{count}} modelli — {{price}} {{currency}}", de: "{{count}} Vorlagen — {{price}} {{currency}}", ar: "{{count}} قوالب — {{price}} {{currency}}" },
+  // Correction UX (retour utilisateur) : l'accueil ne montre AUCUN prix —
+  // juste « Créer quoi ? Nos services » et la nature des choix ; les
+  // tarifs vivent dans « Nos offres » et au moment de payer.
+  "welcome.opt.cv.desc": { fr: "{{count}} modèles", en: "{{count}} templates", es: "{{count}} plantillas", pt: "{{count}} modelos", it: "{{count}} modelli", de: "{{count}} Vorlagen", ar: "{{count}} قوالب" },
   "welcome.opt.letter": { fr: "✉️ Lettre de motivation", en: "✉️ Cover letter", es: "✉️ Carta de presentación", pt: "✉️ Carta de apresentação", it: "✉️ Lettera motivazionale", de: "✉️ Anschreiben", ar: "✉️ رسالة تعريفية" },
-  "welcome.opt.letter.desc": { fr: "{{count}} modèles — {{price}} {{currency}}", en: "{{count}} templates — {{price}} {{currency}}", es: "{{count}} plantillas — {{price}} {{currency}}", pt: "{{count}} modelos — {{price}} {{currency}}", it: "{{count}} modelli — {{price}} {{currency}}", de: "{{count}} Vorlagen — {{price}} {{currency}}", ar: "{{count}} قوالب — {{price}} {{currency}}" },
+  "welcome.opt.letter.desc": { fr: "{{count}} modèles", en: "{{count}} templates", es: "{{count}} plantillas", pt: "{{count}} modelos", it: "{{count}} modelli", de: "{{count}} Vorlagen", ar: "{{count}} قوالب" },
   "welcome.opt.demande": { fr: "📝 Demande d'emploi", en: "📝 Job application", es: "📝 Solicitud de empleo", pt: "📝 Pedido de emprego", it: "📝 Domanda di assunzione", de: "📝 Stellengesuch", ar: "📝 طلب عمل" },
   "welcome.opt.demande.desc": { fr: "{{count}} modèles — {{price}} {{currency}}", en: "{{count}} templates — {{price}} {{currency}}", es: "{{count}} plantillas — {{price}} {{currency}}", pt: "{{count}} modelos — {{price}} {{currency}}", it: "{{count}} modelli — {{price}} {{currency}}", de: "{{count}} Vorlagen — {{price}} {{currency}}", ar: "{{count}} قوالب — {{price}} {{currency}}" },
   // Task 39 : catégorie suspendue — réponse courte quand un texte
   // « demande » arrive malgré l'absence d'option d'accueil.
   "demande.suspended": { fr: "Demandes d'emploi suspendues ✨", en: "Job applications suspended ✨", es: "Solicitudes suspendidas ✨", pt: "Pedidos suspensos ✨", it: "Domande sospese ✨", de: "Stellengesuche eingestellt ✨", ar: "طلبات العمل معلّقة ✨" },
   "welcome.opt.pack": { fr: "🤝 CV + Lettre", en: "🤝 CV + Letter", es: "🤝 CV + Carta", pt: "🤝 CV + Carta", it: "🤝 CV + Lettera", de: "🤝 CV + Anschreiben", ar: "🤝 سيرة + رسالة" },
-  "welcome.opt.pack.desc": { fr: "Pack 2 documents — {{price}} {{currency}}", en: "2-document pack — {{price}} {{currency}}", es: "Pack de 2 documentos — {{price}} {{currency}}", pt: "Pacote de 2 documentos — {{price}} {{currency}}", it: "Pacchetto 2 documenti — {{price}} {{currency}}", de: "2-Dokumente-Paket — {{price}} {{currency}}", ar: "باقة مستندين — {{price}} {{currency}}" },
+  "welcome.opt.pack.desc": { fr: "CV + lettre : 2 documents", en: "CV + letter: 2 documents", es: "CV + carta: 2 documentos", pt: "CV + carta: 2 documentos", it: "CV + lettera: 2 documenti", de: "CV + Anschreiben: 2 Dokumente", ar: "سيرة + رسالة: مستندان" },
   "welcome.opt.affiliation": { fr: "👥 Affiliation", en: "👥 Referral program", es: "👥 Afiliación", pt: "👥 Indicação", it: "👥 Affiliazione", de: "👥 Empfehlungsprogramm", ar: "👥 برنامج الإحالة" },
   "welcome.opt.affiliation.desc": { fr: "Gagnez des commissions", en: "Earn commissions", es: "Gana comisiones", pt: "Ganhe comissões", it: "Guadagna commissioni", de: "Provisionen verdienen", ar: "اربح عمولات" },
   "welcome.opt.offers": { fr: "🎁 Nos offres", en: "🎁 Our offers", es: "🎁 Nuestras ofertas", pt: "🎁 Nossas ofertas", it: "🎁 Le nostre offerte", de: "🎁 Unsere Angebote", ar: "🎁 عروضنا" },
@@ -132,41 +135,33 @@ export const BOT_STRINGS = {
   "carousel.btn.choose": { fr: "Choisir", en: "Choose", es: "Elegir", pt: "Escolher", it: "Scegli", de: "Wählen", ar: "اختيار" },
 
   // ----------------------------------------------------------
-  // Confirmation visuelle du template
+  // Choix de template (retour utilisateur) : PLUS d'écran de
+  // confirmation — le tap sur un modèle poursuit le parcours
+  // directement ; un court accusé « Modèle X retenu ✨ » est accolé
+  // au message suivant. Le choix ne se réinitialise que si
+  // l'utilisateur demande explicitement à changer.
   // ----------------------------------------------------------
-  "tplConfirm.imageCaption": { fr: "Le modèle « {{name}} »", en: "The “{{name}}” template", es: "La plantilla « {{name}} »", pt: "O modelo « {{name}} »", it: "Il modello « {{name}} »", de: "Die Vorlage „{{name}}“", ar: "القالب « {{name}} »" },
-  "tplConfirm.bodyPreview": {
-    fr: "Modèle *{{name}}* ✨ On commence ?",
-    en: "The *{{name}}* template ✨ Shall we start?",
-    es: "La plantilla *{{name}}* ✨ ¿Empezamos?",
-    pt: "O modelo *{{name}}* ✨ Começamos?",
-    it: "Il modello *{{name}}* ✨ Iniziamo?",
-    de: "Die Vorlage *{{name}}* ✨ Fangen wir an?",
-    ar: "القالب *{{name}}* ✨ هل نبدأ؟",
+  "tplChosen.ack": {
+    fr: "Modèle *{{name}}* retenu ✨",
+    en: "*{{name}}* template selected ✨",
+    es: "Plantilla *{{name}}* elegida ✨",
+    pt: "Modelo *{{name}}* escolhido ✨",
+    it: "Modello *{{name}}* scelto ✨",
+    de: "Vorlage *{{name}}* ausgewählt ✨",
+    ar: "تم اختيار القالب *{{name}}* ✨",
   },
-  "tplConfirm.bodyPlain": {
-    fr: "Modèle *{{name}}* ✨ {{tagline}}. On commence ?",
-    en: "The *{{name}}* template ✨ {{tagline}}. Shall we start?",
-    es: "La plantilla *{{name}}* ✨ {{tagline}}. ¿Empezamos?",
-    pt: "O modelo *{{name}}* ✨ {{tagline}}. Começamos?",
-    it: "Il modello *{{name}}* ✨ {{tagline}}. Iniziamo?",
-    de: "Die Vorlage *{{name}}* ✨ {{tagline}}. Fangen wir an?",
-    ar: "القالب *{{name}}* ✨ {{tagline}}. هل نبدأ؟",
-  },
-  "tplConfirm.btn.continue": { fr: "✅ Continuer", en: "✅ Continue", es: "✅ Continuar", pt: "✅ Continuar", it: "✅ Continua", de: "✅ Weiter", ar: "✅ متابعة" },
-  "tplConfirm.btn.change": { fr: "🔁 Changer", en: "🔁 Change", es: "🔁 Cambiar", pt: "🔁 Trocar", it: "🔁 Cambia", de: "🔁 Ändern", ar: "🔁 تغيير" },
 
   // ----------------------------------------------------------
   // Offres tarifaires / forfait
   // ----------------------------------------------------------
   "offers.text": {
-    fr: "🎁 *Nos offres*\n📄 Unité — CV {{cvPrice}} · Lettre {{letterPrice}} · Demande {{demandePrice}} {{currency}}\n🎁 Pack 2 documents — {{packPrice}} {{currency}} au lieu de {{unitBundle}}\n📅 Forfait {{subQuota}} documents/30 j — {{subPrice}} {{currency}}",
-    en: "🎁 *Our offers*\n📄 Single — CV {{cvPrice}} · Letter {{letterPrice}} · Application {{demandePrice}} {{currency}}\n🎁 2-document pack — {{packPrice}} {{currency}} instead of {{unitBundle}}\n📅 Plan {{subQuota}} documents/30 d — {{subPrice}} {{currency}}",
-    es: "🎁 *Nuestras ofertas*\n📄 Por unidad — CV {{cvPrice}} · Carta {{letterPrice}} · Solicitud {{demandePrice}} {{currency}}\n🎁 Pack de 2 documentos — {{packPrice}} {{currency}} en vez de {{unitBundle}}\n📅 Plan {{subQuota}} documentos/30 d — {{subPrice}} {{currency}}",
-    pt: "🎁 *Nossas ofertas*\n📄 Avulso — CV {{cvPrice}} · Carta {{letterPrice}} · Pedido {{demandePrice}} {{currency}}\n🎁 Pacote de 2 documentos — {{packPrice}} {{currency}} em vez de {{unitBundle}}\n📅 Plano {{subQuota}} documentos/30 d — {{subPrice}} {{currency}}",
-    it: "🎁 *Le nostre offerte*\n📄 Singolo — CV {{cvPrice}} · Lettera {{letterPrice}} · Domanda {{demandePrice}} {{currency}}\n🎁 Pacchetto 2 documenti — {{packPrice}} {{currency}} invece di {{unitBundle}}\n📅 Abbonamento {{subQuota}} documenti/30 g — {{subPrice}} {{currency}}",
-    de: "🎁 *Unsere Angebote*\n📄 Einzeln — Lebenslauf {{cvPrice}} · Anschreiben {{letterPrice}} · Stellengesuch {{demandePrice}} {{currency}}\n🎁 2-Dokumente-Paket — {{packPrice}} {{currency}} statt {{unitBundle}}\n📅 Abo {{subQuota}} Dokumente/30 T — {{subPrice}} {{currency}}",
-    ar: "🎁 *عروضنا*\n📄 فردي — سيرة ذاتية {{cvPrice}} · رسالة {{letterPrice}} · طلب عمل {{demandePrice}} {{currency}}\n🎁 باقة مستندين — {{packPrice}} {{currency}} بدلًا من {{unitBundle}}\n📅 اشتراك {{subQuota}} مستندات/30 يومًا — {{subPrice}} {{currency}}",
+    fr: "🎁 *Nos offres*\n📄 Unité — CV {{cvPrice}} · Lettre {{letterPrice}} {{currency}}\n🎁 Pack CV + Lettre — {{packPrice}} {{currency}}\n📅 Forfait {{subQuota}} documents/30 j — {{subPrice}} {{currency}}",
+    en: "🎁 *Our offers*\n📄 Single — CV {{cvPrice}} · Letter {{letterPrice}} {{currency}}\n🎁 CV + Letter pack — {{packPrice}} {{currency}}\n📅 Plan {{subQuota}} documents/30 d — {{subPrice}} {{currency}}",
+    es: "🎁 *Nuestras ofertas*\n📄 Por unidad — CV {{cvPrice}} · Carta {{letterPrice}} {{currency}}\n🎁 Pack CV + Carta — {{packPrice}} {{currency}}\n📅 Plan {{subQuota}} documentos/30 d — {{subPrice}} {{currency}}",
+    pt: "🎁 *Nossas ofertas*\n📄 Avulso — CV {{cvPrice}} · Carta {{letterPrice}} {{currency}}\n🎁 Pacote CV + Carta — {{packPrice}} {{currency}}\n📅 Plano {{subQuota}} documentos/30 d — {{subPrice}} {{currency}}",
+    it: "🎁 *Le nostre offerte*\n📄 Singolo — CV {{cvPrice}} · Lettera {{letterPrice}} {{currency}}\n🎁 Pacchetto CV + Lettera — {{packPrice}} {{currency}}\n📅 Abbonamento {{subQuota}} documenti/30 g — {{subPrice}} {{currency}}",
+    de: "🎁 *Unsere Angebote*\n📄 Einzeln — Lebenslauf {{cvPrice}} · Anschreiben {{letterPrice}} {{currency}}\n🎁 Paket CV + Anschreiben — {{packPrice}} {{currency}}\n📅 Abo {{subQuota}} Dokumente/30 T — {{subPrice}} {{currency}}",
+    ar: "🎁 *عروضنا*\n📄 فردي — سيرة ذاتية {{cvPrice}} · رسالة {{letterPrice}} {{currency}}\n🎁 باقة سيرة + رسالة — {{packPrice}} {{currency}}\n📅 اشتراك {{subQuota}} مستندات/30 يومًا — {{subPrice}} {{currency}}",
   },
   "offers.btn.pack": { fr: "🎁 Pack — {{price}}", en: "🎁 Pack — {{price}}", es: "🎁 Pack — {{price}}", pt: "🎁 Pacote — {{price}}", it: "🎁 Pacchetto — {{price}}", de: "🎁 Paket — {{price}}", ar: "🎁 باقة — {{price}}" },
   "offers.btn.sub": { fr: "📅 Forfait — {{price}}", en: "📅 Plan — {{price}}", es: "📅 Plan — {{price}}", pt: "📅 Plano — {{price}}", it: "📅 Abbonamento — {{price}}", de: "📅 Abo — {{price}}", ar: "📅 اشتراك — {{price}}" },
@@ -648,13 +643,13 @@ export const BOT_STRINGS = {
     ar: "🔒 دفع آمن عبر My-CoolPay (Orange Money، MTN، البطاقة البنكية).",
   },
   "payOptions.text": {
-    fr: "Votre document est prêt 🎉 Choisissez votre formule :\n\n📄 *À l'unité* — {{unitPrice}} {{currency}}\n🎁 *Pack 2 documents* — {{packPrice}} {{currency}} (le 2ᵉ offert)\n📅 *Forfait* — {{subPrice}} {{currency}} : {{subQuota}} documents/30 jours\n\n🔒 Paiement sécurisé My-CoolPay (Orange Money, MTN, carte).",
-    en: "Your document is ready 🎉 Choose your option:\n\n📄 *Single* — {{unitPrice}} {{currency}}\n🎁 *2-document pack* — {{packPrice}} {{currency}} (2nd one free)\n📅 *Plan* — {{subPrice}} {{currency}}: {{subQuota}} documents/30 days\n\n🔒 Secure payment via My-CoolPay (Orange Money, MTN, card).",
-    es: "Tu documento está listo 🎉 Elige tu opción:\n\n📄 *Por unidad* — {{unitPrice}} {{currency}}\n🎁 *Pack de 2 documentos* — {{packPrice}} {{currency}} (el 2.º gratis)\n📅 *Plan* — {{subPrice}} {{currency}}: {{subQuota}} documentos/30 días\n\n🔒 Pago seguro con My-CoolPay (Orange Money, MTN, tarjeta).",
-    pt: "Seu documento está pronto 🎉 Escolha sua opção:\n\n📄 *Avulso* — {{unitPrice}} {{currency}}\n🎁 *Pacote de 2 documentos* — {{packPrice}} {{currency}} (o 2.º grátis)\n📅 *Plano* — {{subPrice}} {{currency}}: {{subQuota}} documentos/30 dias\n\n🔒 Pagamento seguro via My-CoolPay (Orange Money, MTN, cartão).",
-    it: "Il tuo documento è pronto 🎉 Scegli la tua opzione:\n\n📄 *Singolo* — {{unitPrice}} {{currency}}\n🎁 *Pacchetto di 2 documenti* — {{packPrice}} {{currency}} (il 2° in omaggio)\n📅 *Abbonamento* — {{subPrice}} {{currency}}: {{subQuota}} documenti/30 giorni\n\n🔒 Pagamento sicuro via My-CoolPay (Orange Money, MTN, carta).",
-    de: "Ihr Dokument ist fertig 🎉 Wählen Sie Ihre Option:\n\n📄 *Einzeln* — {{unitPrice}} {{currency}}\n🎁 *2-Dokumente-Paket* — {{packPrice}} {{currency}} (das 2. gratis)\n📅 *Abo* — {{subPrice}} {{currency}}: {{subQuota}} Dokumente/30 Tage\n\n🔒 Sichere Zahlung über My-CoolPay (Orange Money, MTN, Karte).",
-    ar: "مستندك جاهز 🎉 اختر صيغتك:\n\n📄 *فردي* — {{unitPrice}} {{currency}}\n🎁 *باقة مستندين* — {{packPrice}} {{currency}} (الثاني مجانًا)\n📅 *اشتراك* — {{subPrice}} {{currency}}: {{subQuota}} مستندات/30 يومًا\n\n🔒 دفع آمن عبر My-CoolPay (Orange Money، MTN، بطاقة).",
+    fr: "🎉 Votre document est prêt !\n\n📄 *À l'unité* — {{unitPrice}} {{currency}}\n🎁 *Pack CV + Lettre* — {{packPrice}} {{currency}} (le 2ᵉ offert)\n📅 *Forfait {{subQuota}} documents/30 j* — {{subPrice}} {{currency}}\n\n🔒 Paiement sécurisé My-CoolPay.",
+    en: "🎉 Your document is ready!\n\n📄 *Single* — {{unitPrice}} {{currency}}\n🎁 *CV + Letter pack* — {{packPrice}} {{currency}} (2nd one free)\n📅 *Plan {{subQuota}} documents/30 d* — {{subPrice}} {{currency}}\n\n🔒 Secure payment via My-CoolPay.",
+    es: "🎉 ¡Tu documento está listo!\n\n📄 *Por unidad* — {{unitPrice}} {{currency}}\n🎁 *Pack CV + Carta* — {{packPrice}} {{currency}} (el 2.º gratis)\n📅 *Plan {{subQuota}} documentos/30 d* — {{subPrice}} {{currency}}\n\n🔒 Pago seguro con My-CoolPay.",
+    pt: "🎉 Seu documento está pronto!\n\n📄 *Avulso* — {{unitPrice}} {{currency}}\n🎁 *Pacote CV + Carta* — {{packPrice}} {{currency}} (o 2.º grátis)\n📅 *Plano {{subQuota}} documentos/30 d* — {{subPrice}} {{currency}}\n\n🔒 Pagamento seguro via My-CoolPay.",
+    it: "🎉 Il tuo documento è pronto!\n\n📄 *Singolo* — {{unitPrice}} {{currency}}\n🎁 *Pacchetto CV + Lettera* — {{packPrice}} {{currency}} (il 2° in omaggio)\n📅 *Abbonamento {{subQuota}} documenti/30 g* — {{subPrice}} {{currency}}\n\n🔒 Pagamento sicuro via My-CoolPay.",
+    de: "🎉 Ihr Dokument ist fertig!\n\n📄 *Einzeln* — {{unitPrice}} {{currency}}\n🎁 *Paket CV + Anschreiben* — {{packPrice}} {{currency}} (das 2. gratis)\n📅 *Abo {{subQuota}} Dokumente/30 T* — {{subPrice}} {{currency}}\n\n🔒 Sichere Zahlung über My-CoolPay.",
+    ar: "🎉 مستندك جاهز!\n\n📄 *فردي* — {{unitPrice}} {{currency}}\n🎁 *باقة سيرة + رسالة* — {{packPrice}} {{currency}} (الثاني مجانًا)\n📅 *اشتراك {{subQuota}} مستندات/30 يومًا* — {{subPrice}} {{currency}}\n\n🔒 دفع آمن عبر My-CoolPay.",
   },
   "payOptions.btn.unit": { fr: "📄 {{type}} — {{price}}", en: "📄 {{type}} — {{price}}", es: "📄 {{type}} — {{price}}", pt: "📄 {{type}} — {{price}}", it: "📄 {{type}} — {{price}}", de: "📄 {{type}} — {{price}}", ar: "📄 {{type}} — {{price}}" },
   "payOptions.btn.unitFallback": { fr: "📄 Unité — {{price}}", en: "📄 Single — {{price}}", es: "📄 Unidad — {{price}}", pt: "📄 Avulso — {{price}}", it: "📄 Singolo — {{price}}", de: "📄 Einzel — {{price}}", ar: "📄 فردي — {{price}}" },

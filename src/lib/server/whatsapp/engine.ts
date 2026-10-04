@@ -32,7 +32,6 @@ import {
 } from "./ai";
 import { relayTranscribe } from "@/lib/server/ai-relay";
 import { extractPdfText, renderFirstPagePng } from "./pdf";
-import { getTemplatePreview } from "./pdf/template-previews";
 import {
   generateCvDocumentPdf,
   generateDemandeDocumentPdf,
@@ -676,6 +675,9 @@ async function welcomeMessages(settings: WhatsAppSettings, lang: BotLang): Promi
   // Task 39 : la demande d'emploi est SUSPENDUE (tri du propriétaire) —
   // plus d'option d'accueil ; seuls CV, Lettre et le pack CV+Lettre
   // restent proposés (l'affiliation et les offres demeurent).
+  // Correction UX (retour utilisateur) : AUCUN prix ici — simplement
+  // « Créer quoi ? Nos services » + la nature des choix ; les tarifs
+  // vivent dans « Nos offres » et au moment de payer.
   const counts = await templateCounts();
   return [
     {
@@ -689,25 +691,17 @@ async function welcomeMessages(settings: WhatsAppSettings, lang: BotLang): Promi
         {
           id: BUTTONS.menuCv,
           label: t(lang, "welcome.opt.cv"),
-          description: t(lang, "welcome.opt.cv.desc", {
-            count: counts.cv.active,
-            price: settings.cvPriceXaf,
-            currency: settings.currency,
-          }),
+          description: t(lang, "welcome.opt.cv.desc", { count: counts.cv.active }),
         },
         {
           id: BUTTONS.menuLetter,
           label: t(lang, "welcome.opt.letter"),
-          description: t(lang, "welcome.opt.letter.desc", {
-            count: counts.lettre.active,
-            price: settings.letterPriceXaf,
-            currency: settings.currency,
-          }),
+          description: t(lang, "welcome.opt.letter.desc", { count: counts.lettre.active }),
         },
         {
           id: BUTTONS.menuPack,
           label: t(lang, "welcome.opt.pack"),
-          description: t(lang, "welcome.opt.pack.desc", { price: settings.packPriceXaf, currency: settings.currency }),
+          description: t(lang, "welcome.opt.pack.desc"),
         },
         { id: BUTTONS.menuOffers, label: t(lang, "welcome.opt.offers"), description: t(lang, "welcome.opt.offers.desc") },
         {
@@ -957,40 +951,38 @@ const MENU_KEYWORDS = new Set([
 ]);
 
 function isTemplateConfirmText(flat: string): boolean {
-  return TEMPLATE_CONFIRM_WORDS.has(flat);
+  // Correction robustesse (retour utilisateur) : un tap sur un bouton
+  // peut revenir en TEXTE avec son emoji (« ✅ Continuer ») — on compare
+  // aussi la version réduite aux lettres/chiffres (emojis/ponctuation retirés).
+  const bare = bareText(flat);
+  return TEMPLATE_CONFIRM_WORDS.has(flat) || (bare !== "" && TEMPLATE_CONFIRM_WORDS.has(bare));
 }
 
 function isTemplateChangeText(flat: string): boolean {
-  return TEMPLATE_CHANGE_WORDS.some((word) => flat.includes(word));
+  const bare = bareText(flat);
+  return TEMPLATE_CHANGE_WORDS.some((word) => flat.includes(word) || (bare !== "" && bare.includes(word)));
 }
 
-/** Aperçu individuel du template + boutons Continuer/Changer.
- *  Repli texte seul si le PNG individuel échoue (jamais bloquant). */
-async function templateConfirmMessages(category: WTemplateCategory, templateId: string, lang: BotLang): Promise<WOutMessage[]> {
-  const info = waTemplateInCategory(templateId, category) ?? waTemplateById(templateId);
-  const name = info?.name ?? templateId;
-  const tagline = info?.tagline ?? "";
-  const messages: WOutMessage[] = [];
-  const preview = await getTemplatePreview(category, templateId, lang);
-  if (preview !== null) {
-    messages.push({
-      kind: "image",
-      imageBase64: preview.toString("base64"),
-      imageMime: "image/png",
-      imageCaption: t(lang, "tplConfirm.imageCaption", { name }),
-    });
-  }
-  const body =
-    preview !== null
-      ? t(lang, "tplConfirm.bodyPreview", { name, tagline })
-      : t(lang, "tplConfirm.bodyPlain", { name, tagline });
-  messages.push(
-    buttonsMessage(body, [
-      { id: BUTTONS.templateConfirm, label: t(lang, "tplConfirm.btn.continue") },
-      { id: BUTTONS.templateChange, label: t(lang, "tplConfirm.btn.change") },
-    ]),
-  );
-  return messages;
+/** Réduit un texte à ses lettres/chiffres/espaces (emojis et ponctuation
+ *  retirés) — les libellés de boutons tapés reviennent parfois avec leur
+ *  emoji en préfixe, ce qui cassait la comparaison EXACTE des mots-clés. */
+function bareText(text: string): string {
+  return text
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** Nom affichable d'un template (repli : l'id brut). */
+function templateNameOf(category: WTemplateCategory, templateId: string): string {
+  return waTemplateInCategory(templateId, category)?.name ?? waTemplateById(templateId)?.name ?? templateId;
+}
+
+/** Court accusé « Modèle X retenu ✨ » accolé au message suivant — le
+ *  tap sur un modèle poursuit le parcours SANS écran de confirmation
+ *  (retour utilisateur : même comportement que le choix de l'accueil). */
+function tplChosenAck(category: WTemplateCategory, templateId: string, lang: BotLang): string {
+  return t(lang, "tplChosen.ack", { name: templateNameOf(category, templateId) });
 }
 
 // ------------------------------------------------------------
@@ -999,16 +991,16 @@ async function templateConfirmMessages(category: WTemplateCategory, templateId: 
 
 /** Message des offres (prix DYNAMIQUES lus en base via les settings). */
 function offersMessages(settings: WhatsAppSettings, lang: BotLang): WOutMessage[] {
-  const unitBundle = settings.cvPriceXaf + settings.letterPriceXaf;
+  // Correction UX (retour utilisateur) : tarifs courts et lisibles —
+  // unité, pack, forfait ; la « demande » (suspendue) et le calcul
+  // d'économie « au lieu de » ont été retirés du gabarit.
   return [
     buttonsMessage(
       t(lang, "offers.text", {
         cvPrice: settings.cvPriceXaf,
         letterPrice: settings.letterPriceXaf,
-        demandePrice: settings.demandePriceXaf,
         currency: settings.currency,
         packPrice: settings.packPriceXaf,
-        unitBundle,
         subPrice: settings.subMonthlyPriceXaf,
         subQuota: settings.subMonthlyQuota,
       }),
@@ -1035,10 +1027,15 @@ function subscriptionStatusMessages(sub: WSubscription, lang: BotLang): WOutMess
   ];
 }
 
-function cvModeButtons(lang: BotLang): WOutMessage {
+function cvModeButtons(lang: BotLang, templateId?: string): WOutMessage {
   // Hint vocal (Task 34-c2, clé voice.hint livrée par 34-c1) : le vocal
   // fonctionne pour TOUT mode choisi ici (transcription avant dispatch).
-  return buttonsMessage(`${t(lang, "cvMode.text")}\n${t(lang, "voice.hint")}`, [
+  // Correction UX (retour utilisateur) : juste après le choix d'un modèle,
+  // un court accusé « Modèle X retenu ✨ » précède la question — le parcours
+  // continue en UN seul message, sans écran de confirmation.
+  const ack =
+    templateId !== undefined ? `${tplChosenAck("cv", templateId, lang)}\n\n` : "";
+  return buttonsMessage(`${ack}${t(lang, "cvMode.text")}\n${t(lang, "voice.hint")}`, [
     { id: BUTTONS.modeFill, label: t(lang, "cvMode.btn.fill") },
     { id: BUTTONS.modePhoto, label: t(lang, "cvMode.btn.photo") },
     { id: BUTTONS.modeVoice, label: t(lang, "cvMode.btn.voice") },
@@ -2458,22 +2455,27 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
 
   // ---- Parcours CV ----
   if (step === "cv_template") {
-    // (1) Nouveau choix (action tpl_*, ids historiques, texte flou) →
-    //     remplace et RE-PRÉVISUALISE (on reste dans le même step).
+    // Correction UX (retour utilisateur) : le choix d'un modèle POURSUIT
+    // directement le parcours (même comportement que le choix CV/Lettre
+    // de l'accueil) — plus d'écran « Continuer / Changer » intermédiaire.
+    // (1) Choix (action tpl_*, ids historiques, texte flou) → cv_mode immédiat.
     const choice = resolveTemplateChoice("cv", message);
     if (choice !== undefined) {
       context.template = choice;
-      return { step: "cv_template", context, messages: await templateConfirmMessages("cv", choice, lang) };
+      return { step: "cv_mode", context, messages: [cvModeButtons(lang, choice)] };
     }
-    // (2) Confirmation (bouton tpl_confirm ou texte libre) → étape suivante.
-    if ((action === BUTTONS.templateConfirm || isTemplateConfirmText(flat)) && context.template !== undefined) {
-      return { step: "cv_mode", context, messages: [cvModeButtons(lang)] };
-    }
-    // (3)+(4) Changement explicite (tpl_change / « changer », « autre »…)
-    //     ou entrée non reconnue → galerie complète (avec aperçus).
+    // (2) Changement EXPLICITE (bouton tpl_change / « changer », « autre »…)
+    //     → SEULE voie de réinitialisation du choix : galerie complète.
     if (action === BUTTONS.templateChange || isTemplateChangeText(flat)) {
       return { step: "cv_template", context, messages: await templateGalleryMessages("cv", lang) };
     }
+    // (3) Confirmation tardive (tap « ✅ Continuer » sur un VIEUX message
+    //     resté à l'écran, texte libre ok/oui) → on AVANCE — JAMAIS de
+    //     retour à la galerie : le modèle choisi reste enregistré.
+    if ((action === BUTTONS.templateConfirm || isTemplateConfirmText(flat)) && context.template !== undefined) {
+      return { step: "cv_mode", context, messages: [cvModeButtons(lang)] };
+    }
+    // (4) Entrée non reconnue (rien choisi) → galerie complète (avec aperçus).
     return { step: "cv_template", context, messages: await templateGalleryMessages("cv", lang) };
   }
 
@@ -2873,20 +2875,27 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
 
   // ---- Parcours lettre ----
   if (step === "lt_template") {
-    // (1) Nouveau choix → aperçu visuel + confirmation (même step).
+    // Correction UX (retour utilisateur) : même logique que le parcours
+    // CV — le choix POURSUIT directement (accusé court + question suivante).
+    // (1) Choix → lt_job immédiat.
     const choice = resolveTemplateChoice("lettre", message);
     if (choice !== undefined) {
       context.letter = { ...context.letter, template: choice };
-      return { step: "lt_template", context, messages: await templateConfirmMessages("lettre", choice, lang) };
+      return {
+        step: "lt_job",
+        context,
+        messages: [textMessage(`${tplChosenAck("lettre", choice, lang)}\n\n${t(lang, "ltJob.prompt")}`)],
+      };
     }
-    // (2) Confirmation → poste/entreprise.
-    if ((action === BUTTONS.templateConfirm || isTemplateConfirmText(flat)) && context.letter?.template !== undefined) {
-      return { step: "lt_job", context, messages: [textMessage(t(lang, "ltJob.prompt"))] };
-    }
-    // (3) Changement explicite → galerie complète ; (4) sinon idem.
+    // (2) Changement explicite → SEULE voie de réinitialisation : galerie.
     if (action === BUTTONS.templateChange || isTemplateChangeText(flat)) {
       return { step: "lt_template", context, messages: await templateGalleryMessages("lettre", lang) };
     }
+    // (3) Confirmation tardive (vieil écran « Continuer ») → on AVANCE.
+    if ((action === BUTTONS.templateConfirm || isTemplateConfirmText(flat)) && context.letter?.template !== undefined) {
+      return { step: "lt_job", context, messages: [textMessage(t(lang, "ltJob.prompt"))] };
+    }
+    // (4) Entrée non reconnue → galerie complète.
     return { step: "lt_template", context, messages: await templateGalleryMessages("lettre", lang) };
   }
 
@@ -3025,20 +3034,27 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
 
   // ---- Parcours demande d'emploi ----
   if (step === "de_template") {
-    // (1) Nouveau choix → aperçu visuel + confirmation (même step).
+    // Correction UX (retour utilisateur) : même logique que le parcours
+    // CV — le choix POURSUIT directement (accusé court + question suivante).
+    // (1) Choix → de_job immédiat.
     const choice = resolveTemplateChoice("demande", message);
     if (choice !== undefined) {
       context.template = choice;
-      return { step: "de_template", context, messages: await templateConfirmMessages("demande", choice, lang) };
+      return {
+        step: "de_job",
+        context,
+        messages: [textMessage(`${tplChosenAck("demande", choice, lang)}\n\n${t(lang, "deJob.prompt")}`)],
+      };
     }
-    // (2) Confirmation → poste/entreprise/destinataire.
-    if ((action === BUTTONS.templateConfirm || isTemplateConfirmText(flat)) && context.template !== undefined) {
-      return { step: "de_job", context, messages: [textMessage(t(lang, "deJob.prompt"))] };
-    }
-    // (3) Changement explicite → galerie complète ; (4) sinon idem.
+    // (2) Changement explicite → SEULE voie de réinitialisation : galerie.
     if (action === BUTTONS.templateChange || isTemplateChangeText(flat)) {
       return { step: "de_template", context, messages: await templateGalleryMessages("demande", lang) };
     }
+    // (3) Confirmation tardive (vieil écran « Continuer ») → on AVANCE.
+    if ((action === BUTTONS.templateConfirm || isTemplateConfirmText(flat)) && context.template !== undefined) {
+      return { step: "de_job", context, messages: [textMessage(t(lang, "deJob.prompt"))] };
+    }
+    // (4) Entrée non reconnue → galerie complète.
     return { step: "de_template", context, messages: await templateGalleryMessages("demande", lang) };
   }
 
