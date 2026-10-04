@@ -14,7 +14,7 @@
 //           documents PDF d'une session arabe restent en anglais
 //           (polices latines) avec notice explicite.
 //   • future langue non codée : traduction LLM en batch du dictionnaire
-//           français (UN appel via le relais OpenRouter → z-ai), mise en
+//           français (UN appel via le relais DeepSeek → z-ai), mise en
 //           cache en base (WSetting « i18n.bot.<lang> ») puis chargée en
 //           mémoire : t() reste SYNCHRONE. Échec/timeout → repli
 //           français transparent.

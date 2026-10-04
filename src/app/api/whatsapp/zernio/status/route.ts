@@ -2,8 +2,8 @@
 // CVDirect — GET /api/whatsapp/zernio/status
 // Diagnostic de l'intégration Zernio : configuration d'envoi, secret
 // webhook, accountId (et sa source), numéro sandbox, session active,
-// webhooks déclarés + état du RELAI IA (Task 23 : OpenRouter / Groq
-// / replis z-ai — booléens et ids de modèles, jamais de secret).
+// webhooks déclarés + état du RELAI IA (DeepSeek officiel / Groq
+// / replis z-ai — booléens et modèle, jamais de secret).
 // ============================================================
 
 import { getClientIp, jsonError, jsonOk } from "@/lib/server/http";

@@ -91,28 +91,21 @@ interface ZernioWebhook {
   isActive?: boolean;
 }
 
-/** Modèle gratuit OpenRouter surveillé par le relais IA (miroir client
- *  du type serveur — les types serveur ne s'importent JAMAIS ici). */
-interface AiRelayModelStatusInfo {
-  id: string;
-  state: "ok" | "cooldown" | "dead";
-  failures: number;
-}
-
-/** État du relais IA (champ additif `ai` de GET /status — Groq Whisper,
- *  OpenRouter, replis z-ai ; jamais de secret, jamais de clé). */
+/** État du relais IA (champ additif `ai` de GET /status — DeepSeek
+ *  officiel, Groq Whisper, replis z-ai ; jamais de secret, jamais
+ *  de clé). */
 interface AiRelayStatusInfo {
   chat: {
-    openRouter: boolean;
-    models: AiRelayModelStatusInfo[];
+    deepseek: boolean;
+    model: string;
     zaiFallback: true;
-    lastModel: string | null;
+    lastProvider: string | null;
+    lastError: string | null;
   };
-  vision: { openRouter: boolean; models: string[] };
+  vision: { provider: string };
   transcription: {
     groq: boolean;
     model: string;
-    openRouterOmni: boolean;
     zaiFallback: true;
     lastProvider: string | null;
     lastError: string | null;
@@ -297,12 +290,6 @@ const ACCOUNT_SOURCE_LABELS: Record<string, string> = {
   env: "variable d'environnement",
   sandbox: "sandbox Zernio",
   connected: "compte connecté",
-};
-
-/** États non « ok » des modèles OpenRouter (affichage sobre en français). */
-const MODEL_STATE_LABELS: Record<string, string> = {
-  cooldown: "en veille",
-  dead: "hors service",
 };
 
 /** Coupe un texte technique trop long pour l'affichage (le tooltip
@@ -530,7 +517,6 @@ export function ZernioSandboxPanel() {
 
   // Relais IA (champ additif `ai` — absent sur les déploiements anciens).
   const ai = status?.ai ?? null;
-  const chatModelsOk = ai ? ai.chat.models.filter((model) => model.state === "ok").length : 0;
 
   return (
     <section
@@ -1045,44 +1031,40 @@ export function ZernioSandboxPanel() {
                               </p>
                             ) : null}
                           </div>
-                          {/* Modèles de langage des réponses */}
+                          {/* Modèle de langage des réponses */}
                           <div className="flex flex-col gap-2 rounded-lg border border-border/70 bg-background/80 p-3">
-                            <ul className="flex flex-wrap gap-2" aria-label="Modèles de langage des réponses">
+                            <ul className="flex flex-wrap gap-2" aria-label="Modèle de langage des réponses">
                               <StatusChip
-                                tone={ai.chat.openRouter && ai.chat.models.length > 0 ? "ok" : "muted"}
+                                tone={ai.chat.deepseek ? "ok" : "muted"}
                                 icon={Bot}
+                                title={ai.chat.deepseek ? `API officielle DeepSeek — ${ai.chat.model}` : undefined}
                               >
-                                {ai.chat.openRouter && ai.chat.models.length > 0
-                                  ? chatModelsOk === ai.chat.models.length
-                                    ? `${ai.chat.models.length} modèle${ai.chat.models.length > 1 ? "s" : ""} gratuit${ai.chat.models.length > 1 ? "s" : ""}`
-                                    : `${chatModelsOk}/${ai.chat.models.length} modèles gratuits disponibles`
-                                  : "OpenRouter non configuré — z-ai direct"}
+                                {ai.chat.deepseek
+                                  ? `DeepSeek configuré (${ai.chat.model})`
+                                  : "DeepSeek non configuré — z-ai direct"}
                               </StatusChip>
                             </ul>
-                            {ai.chat.openRouter && ai.chat.models.length > 0 ? (
+                            {ai.chat.lastError ? (
                               <p
-                                className="font-mono text-[11px] leading-relaxed break-all text-muted-foreground"
-                                title="Modèles gratuits OpenRouter surveillés (état courant)"
+                                className="text-xs text-amber-700 dark:text-amber-300"
+                                title={ai.chat.lastError}
                               >
-                                {ai.chat.models
-                                  .map((model) =>
-                                    model.state === "ok"
-                                      ? model.id
-                                      : `${model.id} (${MODEL_STATE_LABELS[model.state] ?? model.state})`,
-                                  )
-                                  .join(" · ")}
+                                Dernier échec : {truncateText(ai.chat.lastError)}
                               </p>
                             ) : null}
-                            {ai.chat.lastModel ? (
+                            {ai.chat.lastProvider ? (
                               <p className="text-xs text-muted-foreground">
-                                Dernier modèle utilisé : <span className="font-mono">{ai.chat.lastModel}</span>
+                                Dernier fournisseur utilisé :{" "}
+                                <span className="font-mono">
+                                  {ai.chat.lastProvider === "zai" ? "z-ai" : "DeepSeek"}
+                                </span>
                               </p>
                             ) : null}
                           </div>
                         </div>
                         <p className="text-xs text-muted-foreground">
-                          Ajoutez GROQ_API_KEY et OPENROUTER_API_KEY dans .env pour activer les
-                          fournisseurs externes.
+                          Ajoutez DEEPSEEK_API_KEY (platform.deepseek.com) et GROQ_API_KEY
+                          (console.groq.com) dans .env pour activer les fournisseurs externes.
                         </p>
                       </section>
                     </>

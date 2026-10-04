@@ -1,16 +1,18 @@
 // ============================================================
-// CVDirect — Relais IA multi-fournisseurs (SERVEUR UNIQUEMENT)
+// CVDirect — Relais IA (SERVEUR UNIQUEMENT)
 // Chaîne de résilience pour les trois capacités IA du produit :
-//   1. CHAT (rédaction/extraction) : OpenRouter — 10 modèles
-//      gratuits qui se relaient (circuit breaker par modèle) —
-//      puis repli z-ai-web-dev-sdk (toujours disponible).
-//   2. VISION (lecture photos) : modèles OpenRouter gratuits
-//      compatibles vision, puis repli z-ai VLM.
+//   1. CHAT (rédaction/extraction) : API OFFICIELLE DeepSeek
+//      (platform.deepseek.com — modèle deepseek-chat, direct et
+//      rapide, sans intermédiaire) puis repli z-ai-web-dev-sdk
+//      (toujours disponible).
+//   2. VISION (lecture photos) : z-ai VLM (l'API officielle
+//      DeepSeek n'expose pas d'endpoint vision).
 //   3. TRANSCRIPTION (vocaux) : Groq Whisper (whisper-large-v3-
 //      turbo), puis repli z-ai ASR (conversion ffmpeg si besoin).
 // Les clés absentes court-circuitent simplement le fournisseur :
-//   OPENROUTER_API_KEY, GROQ_API_KEY (facultatives),
-//   OPENROUTER_MODELS = remplace la liste des 10 modèles.
+//   DEEPSEEK_API_KEY, GROQ_API_KEY (facultatives),
+//   DEEPSEEK_MODEL = remplace « deepseek-chat »,
+//   DEEPSEEK_API_BASE = remplace https://api.deepseek.com (sonde).
 // Aucune clé n'est loguée ; les erreurs sont tronquées et
 // sanctifiées ; le module ne lève QUE des Error explicites.
 // ============================================================
@@ -26,52 +28,47 @@ function env(name: string): string {
   return (process.env[name] ?? "").trim();
 }
 
-const OPENROUTER_BASE = "https://openrouter.ai/api/v1";
+const DEEPSEEK_DEFAULT_BASE = "https://api.deepseek.com";
+const DEEPSEEK_DEFAULT_MODEL = "deepseek-chat";
 const GROQ_TRANSCRIPTION_URL = "https://api.groq.com/openai/v1/audio/transcriptions";
 const GROQ_TRANSCRIPTION_MODEL = "whisper-large-v3-turbo";
 
-/** Budget total du relais (ms) : au-delà, on bascule sur z-ai. */
-const RELAY_BUDGET_MS = 70_000;
-/** Délai d'attente par modèle OpenRouter (ms). */
-const MODEL_TIMEOUT_MS = 25_000;
+/** Délai d'attente DeepSeek (ms) — au-delà : repli z-ai immédiat
+ *  (pas de relance après un timeout : le délai est déjà consommé). */
+const DEEPSEEK_TIMEOUT_MS = 30_000;
 /** Délai d'attente Groq pour un vocal (ms). */
 const GROQ_TIMEOUT_MS = 45_000;
 /** Délai d'attente z-ai (ms). */
 const ZAI_TIMEOUT_MS = 45_000;
-/** Échecs consécutifs avant mise en veille d'un modèle. */
-const MODEL_FAILURES_BEFORE_COOLDOWN = 2;
-/** Durée de mise en veille d'un modèle (ms). */
-const MODEL_COOLDOWN_MS = 5 * 60_000;
 
-/**
- * 10 modèles gratuits OpenRouter (liste vérifiée en live le jour de
- * l'implémentation — 17 :free disponibles alors). Ordre = priorité de
- * qualité pour le français : les deux Nemotron massifs en tête, puis
- * Qwen/Gemma (multilingues), Inkling (très long contexte), etc.
- * OPENROUTER_MODELS="id1,id2,…" remplace cette liste.
- */
-const DEFAULT_CHAT_MODELS = [
-  "nvidia/nemotron-3-ultra-550b-a55b:free",
-  "nvidia/nemotron-3-super-120b-a12b:free",
-  "qwen/qwen3.8-27b:free",
-  "google/gemma-4-31b-it:free",
-  "thinkingmachines/inkling:free",
-  "google/gemma-4-26b-a4b-it:free",
-  "dots-studio/dots-3-note-preview:free",
-  "nvidia/nemotron-3.5-lightning:free",
-  "thinkingmachines/inkling-small:free",
-  "inclusionai/ling-3.0-flash-sante:free",
-] as const;
+function deepSeekConfigured(): boolean {
+  return env("DEEPSEEK_API_KEY") !== "";
+}
 
-/** Sous-ensemble des modèles gratuits capables de VOIR une image. */
-const DEFAULT_VISION_MODELS = [
-  "qwen/qwen3.8-27b:free",
-  "google/gemma-4-31b-it:free",
-  "thinkingmachines/inkling:free",
-  "google/gemma-4-26b-a4b-it:free",
-  "dots-studio/dots-3-note-preview:free",
-  "thinkingmachines/inkling-small:free",
-] as const;
+/** Modèle DeepSeek utilisé (deepseek-chat par défaut : le plus
+ *  rapide de la plateforme — deepseek-reasoner est plus lent). */
+function deepSeekModel(): string {
+  return env("DEEPSEEK_MODEL") || DEEPSEEK_DEFAULT_MODEL;
+}
+
+function deepSeekBase(): string {
+  const override = env("DEEPSEEK_API_BASE").replace(/\/+$/, "");
+  return override !== "" ? override : DEEPSEEK_DEFAULT_BASE;
+}
+
+function groqConfigured(): boolean {
+  return env("GROQ_API_KEY") !== "";
+}
+
+/** Message d'erreur sanctifié (jamais de body brut volumineux, jamais de clé). */
+function sanitizeError(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.replace(/sk-[A-Za-z0-9_-]{10,}/g, "sk-***").slice(0, 220);
+}
+
+// ------------------------------------------------------------
+// Audio (repli z-ai ASR — WAV mono 16 kHz, fenêtres ≤ 25 s)
+// ------------------------------------------------------------
 
 /** Mimes audio acceptés par Groq Whisper (extensions associées). */
 const GROQ_AUDIO_EXTS: Record<string, string> = {
@@ -207,131 +204,47 @@ function buildZaiChunks(buffer: Buffer, mime: string): Buffer[] | null {
   }
   return chunks.length > 0 ? chunks : null;
 }
-function chatModels(): string[] {
-  const override = env("OPENROUTER_MODELS");
-  if (override !== "") {
-    return override
-      .split(",")
-      .map((entry) => entry.trim())
-      .filter((entry) => entry !== "")
-      .slice(0, 20);
-  }
-  return [...DEFAULT_CHAT_MODELS];
-}
-
-function visionModels(): string[] {
-  const override = env("OPENROUTER_MODELS");
-  if (override !== "") return chatModels();
-  return [...DEFAULT_VISION_MODELS];
-}
-
-function openRouterConfigured(): boolean {
-  return env("OPENROUTER_API_KEY") !== "";
-}
-
-function groqConfigured(): boolean {
-  return env("GROQ_API_KEY") !== "";
-}
-
-/** Message d'erreur sanctifié (jamais de body brut volumineux, jamais de clé). */
-function sanitizeError(error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error);
-  return message.replace(/sk-[A-Za-z0-9_-]{10,}/g, "sk-***").slice(0, 220);
-}
 
 // ------------------------------------------------------------
-// Circuit breaker OpenRouter (état par modèle, mémoire process)
+// Appel DeepSeek (API officielle — endpoint OpenAI-compatible)
 // ------------------------------------------------------------
 
-interface ModelState {
-  failures: number;
-  cooldownUntil: number;
-  dead: boolean;
-  lastError: string;
-}
-
-const modelStates = new Map<string, ModelState>();
-
-function modelState(id: string): ModelState {
-  let state = modelStates.get(id);
-  if (!state) {
-    state = { failures: 0, cooldownUntil: 0, dead: false, lastError: "" };
-    modelStates.set(id, state);
-  }
-  return state;
-}
-
-function markModelFailure(id: string, reason: string, dead: boolean): void {
-  const state = modelState(id);
-  state.failures += 1;
-  state.lastError = reason.slice(0, 160);
-  if (dead) {
-    state.dead = true;
-  } else if (state.failures >= MODEL_FAILURES_BEFORE_COOLDOWN) {
-    state.cooldownUntil = Date.now() + MODEL_COOLDOWN_MS;
-  }
-}
-
-function markModelSuccess(id: string): void {
-  const state = modelState(id);
-  state.failures = 0;
-  state.cooldownUntil = 0;
-  state.lastError = "";
-}
-
-/** Modèles exploitables : vivants et hors veille (si TOUS en veille,
- *  la veille est levée — mieux vaut réessayer que d'abandonner). */
-function usableModels(candidates: string[]): string[] {
-  const alive = candidates.filter((id) => !modelState(id).dead);
-  const pool = alive.length > 0 ? alive : candidates; // filet de sécurité
-  const ready = pool.filter((id) => modelState(id).cooldownUntil <= Date.now());
-  if (ready.length > 0) return ready;
-  return pool;
-}
-
-/** 404/400 « modèle inconnu » : le modèle gratuit a disparu du catalogue. */
-function isModelGone(status: number, body: string): boolean {
-  if (status === 404) return true;
-  if (status === 400) {
-    const flat = body.toLowerCase();
-    return (
-      flat.includes("not a valid model") ||
-      flat.includes("no endpoints") ||
-      flat.includes("model not found") ||
-      flat.includes("no allowed providers")
-    );
-  }
-  return false;
-}
-
-// ------------------------------------------------------------
-// Appel OpenRouter générique (chat ou vision)
-// ------------------------------------------------------------
-
-interface OpenRouterAttempt {
+interface DeepSeekAttempt {
   ok: boolean;
   text: string;
   status: number;
   error: string;
+  /** true = échec définitif (clé invalide, solde épuisé, modèle
+   *  inconnu…) : réessayer ne servirait à rien → repli z-ai direct. */
+  permanent: boolean;
+  /** true = délai dépassé : pas de relance (le temps est déjà consommé). */
+  timedOut: boolean;
 }
 
-async function openRouterChatCompletion(
+async function deepSeekChatCompletion(
   model: string,
-  body: Record<string, unknown>,
+  system: string,
+  user: string,
   timeoutMs: number,
-): Promise<OpenRouterAttempt> {
+): Promise<DeepSeekAttempt> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(`${OPENROUTER_BASE}/chat/completions`, {
+    const response = await fetch(`${deepSeekBase()}/chat/completions`, {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${env("OPENROUTER_API_KEY")}`,
+        Authorization: `Bearer ${env("DEEPSEEK_API_KEY")}`,
         "Content-Type": "application/json",
-        "HTTP-Referer": "https://cvdirect.app",
-        "X-Title": "CVDirect",
       },
-      body: JSON.stringify({ model, ...body }),
+      body: JSON.stringify({
+        model,
+        messages: [
+          { role: "system", content: system },
+          { role: "user", content: user },
+        ],
+        temperature: 0.3,
+        stream: false,
+      }),
       signal: controller.signal,
       cache: "no-store",
     });
@@ -347,52 +260,40 @@ async function openRouterChatCompletion(
         (nested && typeof nested.message === "string" && nested.message) ||
         (payload && typeof payload.error === "string" && payload.error) ||
         `HTTP ${response.status}`;
-      return { ok: false, text: "", status: response.status, error: message };
+      // 401 clé invalide · 402 solde insuffisant · 403 interdit ·
+      // 404 modèle inconnu : échecs définitifs, aucune relance.
+      const permanent =
+        response.status === 401 || response.status === 402 || response.status === 403 || response.status === 404;
+      return {
+        ok: false,
+        text: "",
+        status: response.status,
+        error: sanitizeError(`DeepSeek : ${message}`),
+        permanent,
+        timedOut: false,
+      };
     }
     const choices = Array.isArray(payload?.choices) ? (payload.choices as unknown[]) : [];
     const first = choices[0] as Record<string, unknown> | undefined;
     const message = first && typeof first.message === "object" ? (first.message as Record<string, unknown>) : null;
     const content = typeof message?.content === "string" ? message.content.trim() : "";
     if (content === "") {
-      return { ok: false, text: "", status: response.status, error: "réponse vide" };
+      return { ok: false, text: "", status: response.status, error: "DeepSeek : réponse vide", permanent: false, timedOut: false };
     }
-    return { ok: true, text: content, status: response.status, error: "" };
+    return { ok: true, text: content, status: response.status, error: "", permanent: false, timedOut: false };
   } catch (error) {
     const aborted = error instanceof Error && error.name === "AbortError";
     return {
       ok: false,
       text: "",
       status: 0,
-      error: aborted ? `timeout ${timeoutMs} ms` : sanitizeError(error),
+      error: aborted ? `DeepSeek : timeout ${timeoutMs} ms` : sanitizeError(`DeepSeek : ${error instanceof Error ? error.message : String(error)}`),
+      permanent: false,
+      timedOut: aborted,
     };
   } finally {
     clearTimeout(timer);
   }
-}
-
-/** Essaye chaque modèle dans l'ordre jusqu'à une réponse non vide. */
-async function openRouterRelay(
-  candidates: string[],
-  buildBody: () => Record<string, unknown>,
-): Promise<{ text: string; model: string } | null> {
-  if (!openRouterConfigured()) return null;
-  const pool = usableModels(candidates);
-  const deadline = Date.now() + RELAY_BUDGET_MS;
-
-  for (const model of pool) {
-    const remaining = deadline - Date.now();
-    if (remaining <= 3_000) break; // plus le temps d'un appel utile
-    const timeoutMs = Math.min(MODEL_TIMEOUT_MS, remaining);
-    const attempt = await openRouterChatCompletion(model, buildBody(), timeoutMs);
-    if (attempt.ok) {
-      markModelSuccess(model);
-      lastChatModel = model;
-      return { text: attempt.text, model };
-    }
-    markModelFailure(model, attempt.error, isModelGone(attempt.status, attempt.error));
-    console.error(`[ai-relay] OpenRouter ${model} échoué : ${attempt.error}`);
-  }
-  return null;
 }
 
 // ------------------------------------------------------------
@@ -482,27 +383,36 @@ async function zaiVision(system: string, prompt: string, imageBase64: string, mi
 // API publique 1/3 — CHAT (rédaction, extraction, sublimation)
 // ------------------------------------------------------------
 
-let lastChatModel: string | null = null;
+let lastChatProvider: "deepseek" | "zai" | null = null;
+let lastChatError: string | null = null;
 
 /**
- * Complétion LLM via la chaîne complète : OpenRouter (10 modèles
- * gratuits qui se relaient) → z-ai. Même contrat que les anciens
- * `complete()` : texte non vide, ou exception explicite.
+ * Complétion LLM via la chaîne : API officielle DeepSeek
+ * (platform.deepseek.com, modèle deepseek-chat) → z-ai. Même
+ * contrat que l'ancien `complete()` : texte non vide, ou
+ * exception explicite.
  */
 export async function relayComplete(system: string, user: string): Promise<string> {
-  if (openRouterConfigured()) {
-    const viaOpenRouter = await openRouterRelay(chatModels(), () => ({
-      messages: [
-        { role: "system", content: system },
-        { role: "user", content: user },
-      ],
-    }));
-    if (viaOpenRouter !== null) {
-      return viaOpenRouter.text;
+  if (deepSeekConfigured()) {
+    const model = deepSeekModel();
+    let attempt = await deepSeekChatCompletion(model, system, user, DEEPSEEK_TIMEOUT_MS);
+    if (!attempt.ok && !attempt.permanent && !attempt.timedOut) {
+      // Relance unique et rapide (erreur passagère : 5xx, 429, réseau,
+      // réponse vide) — un timeout, lui, bascule direct sur z-ai.
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      attempt = await deepSeekChatCompletion(model, system, user, DEEPSEEK_TIMEOUT_MS);
     }
-    console.error("[ai-relay] OpenRouter épuisé (10 modèles) — repli z-ai.");
+    if (attempt.ok) {
+      lastChatProvider = "deepseek";
+      lastChatError = null;
+      return attempt.text;
+    }
+    lastChatError = attempt.error;
+    console.error(`[ai-relay] ${attempt.error} — repli z-ai.`);
   }
-  return zaiComplete(system, user);
+  const text = await zaiComplete(system, user);
+  lastChatProvider = "zai";
+  return text;
 }
 
 // ------------------------------------------------------------
@@ -510,28 +420,10 @@ export async function relayComplete(system: string, user: string): Promise<strin
 // ------------------------------------------------------------
 
 /**
- * Complétion VISION via la chaîne : OpenRouter (modèles gratuits
- * compatibles vision, image en data URL) → z-ai VLM.
+ * Complétion VISION — z-ai VLM directement : l'API officielle
+ * DeepSeek n'expose pas d'endpoint vision (texte seul).
  */
 export async function relayVision(system: string, prompt: string, imageBase64: string, mime: string): Promise<string> {
-  if (openRouterConfigured()) {
-    const dataUrl = `data:${mime || "image/jpeg"};base64,${imageBase64}`;
-    const viaOpenRouter = await openRouterRelay(visionModels(), () => ({
-      messages: [
-        {
-          role: "user",
-          content: [
-            { type: "text", text: `${system}\n\n${prompt}` },
-            { type: "image_url", image_url: { url: dataUrl } },
-          ],
-        },
-      ],
-    }));
-    if (viaOpenRouter !== null) {
-      return viaOpenRouter.text;
-    }
-    console.error("[ai-relay] OpenRouter vision épuisé — repli z-ai VLM.");
-  }
   return zaiVision(system, prompt, imageBase64, mime);
 }
 
@@ -539,8 +431,7 @@ export async function relayVision(system: string, prompt: string, imageBase64: s
 // API publique 3/3 — TRANSCRIPTION (vocaux → texte)
 // ------------------------------------------------------------
 
-/** Convertit un audio en mp3 mono 16 kHz via ffmpeg (si disponible),
- *  pour les formats que le repli z-ai ne déclare pas (webm, aac…). */
+/** Convertit un audio pour le repli z-ai (voir buildZaiChunks). */
 let ffmpegAvailable: boolean | null = null;
 
 function isFfmpegAvailable(): boolean {
@@ -554,41 +445,11 @@ function isFfmpegAvailable(): boolean {
   return ffmpegAvailable;
 }
 
-function convertToMp3(buffer: Buffer): Buffer | null {
-  if (!isFfmpegAvailable()) return null;
-  try {
-    const result = spawnSync(
-      "ffmpeg",
-      ["-i", "pipe:0", "-vn", "-ac", "1", "-ar", "16000", "-b:a", "64k", "-f", "mp3", "pipe:1"],
-      { input: buffer, timeout: 30_000, maxBuffer: 20 * 1024 * 1024 },
-    );
-    if (result.status !== 0 || result.stdout.length === 0) return null;
-    return result.stdout;
-  } catch {
-    return null;
-  }
-}
-
 export interface TranscriptionResult {
   text: string;
-  provider: "groq" | "openrouter" | "zai";
+  provider: "groq" | "zai";
   durationMs: number;
 }
-
-/** Modèles gratuits OpenRouter capables d'ÉCOUTER un audio en entrée
- *  (modality text+image+audio) — second palier de transcription. */
-const OMNI_TRANSCRIPTION_MODELS = [
-  "thinkingmachines/inkling:free",
-  "thinkingmachines/inkling-small:free",
-] as const;
-
-/** Formats audio acceptés par le champ input_audio d'OpenRouter. */
-const OPENROUTER_AUDIO_FORMATS: Record<string, string> = {
-  "audio/wav": "wav",
-  "audio/x-wav": "wav",
-  "audio/mpeg": "mp3",
-  "audio/mp3": "mp3",
-};
 
 /** Transcription via Groq Whisper (multipart, JSON en sortie). */
 async function groqTranscribe(buffer: Buffer, mime: string): Promise<string> {
@@ -662,8 +523,8 @@ async function zaiTranscribe(buffer: Buffer, mime: string): Promise<string> {
  * un LLM juge la plausibilité : parole humaine cohérente (français,
  * anglais ou mixte — produit francophone mais tolérant) → acceptée ;
  * charabia/non-sens → échec explicite → message poli du moteur.
- * Groq/OpenRouter (Whisper/omni) sont dignes de confiance et ne
- * passent PAS par cette barrière.
+ * Groq Whisper est digne de confiance et ne passe PAS par cette
+ * barrière.
  */
 async function isPlausibleSpeechTranscript(text: string): Promise<boolean> {
   try {
@@ -690,51 +551,15 @@ async function isPlausibleSpeechTranscript(text: string): Promise<boolean> {
   }
 }
 
-let lastTranscriptionProvider: "groq" | "openrouter" | "zai" | null = null;
+let lastTranscriptionProvider: "groq" | "zai" | null = null;
 let lastTranscriptionError: string | null = null;
 
-/** Transcription via un modèle omni OpenRouter (audio dans le chat).
- *  Format limité à wav/mp3 : conversion ffmpeg sinon (si disponible). */
-async function openRouterTranscribe(buffer: Buffer, mime: string): Promise<string> {
-  let format = OPENROUTER_AUDIO_FORMATS[mime];
-  let payload = buffer;
-  if (format === undefined) {
-    const converted = convertToMp3(buffer);
-    if (converted === null) {
-      throw new Error("OpenRouter omni : format audio non convertible (wav/mp3 requis)");
-    }
-    payload = converted;
-    format = "mp3";
-  }
-  const viaOpenRouter = await openRouterRelay([...OMNI_TRANSCRIPTION_MODELS], () => ({
-    messages: [
-      {
-        role: "user",
-        content: [
-          {
-            type: "text",
-            text: [
-              "Transcris fidèlement cet audio dans la langue parlée (français attendu).",
-              "Réponds UNIQUEMENT par le texte transcrit — ni commentaire, ni guillemets, ni markdown.",
-            ].join(" "),
-          },
-          { type: "input_audio", input_audio: { data: payload.toString("base64"), format } },
-        ],
-      },
-    ],
-  }));
-  if (viaOpenRouter === null) {
-    throw new Error("OpenRouter omni : aucun modèle disponible");
-  }
-  return viaOpenRouter.text;
-}
-
 /**
- * Transcrit un vocal — chaîne complète à trois paliers :
+ * Transcrit un vocal — chaîne à deux paliers :
  *   1. Groq Whisper (whisper-large-v3-turbo) — prioritaire, excellent
  *      en français (GROQ_API_KEY) ;
- *   2. modèles omni gratuits OpenRouter (audio en entrée de chat) ;
- *   3. z-ai ASR + barrière de cohérence (le charabia est rejeté proprement).
+ *   2. z-ai ASR + barrière de cohérence (le charabia est rejeté
+ *      proprement).
  * Lève une Error lisible si tous les paliers échouent (l'appelant
  * répond poliment — jamais de corruption silencieuse).
  */
@@ -757,20 +582,7 @@ export async function relayTranscribe(audioBase64: string, mime: string): Promis
     }
   }
 
-  // Palier 2 — modèles omni OpenRouter (audio en entrée de chat).
-  if (openRouterConfigured()) {
-    try {
-      const text = await openRouterTranscribe(buffer, mime);
-      lastTranscriptionProvider = "openrouter";
-      lastTranscriptionError = null;
-      return { text, provider: "openrouter", durationMs: Date.now() - startedAt };
-    } catch (error) {
-      lastTranscriptionError = sanitizeError(error);
-      console.error(`[ai-relay] OpenRouter omni échoué (${lastTranscriptionError}) — palier suivant.`);
-    }
-  }
-
-  // Palier 3 — z-ai ASR + barrière de cohérence.
+  // Palier 2 — z-ai ASR + barrière de cohérence.
   const text = await zaiTranscribe(buffer, mime);
   const plausible = await isPlausibleSpeechTranscript(text);
   if (!plausible) {
@@ -790,44 +602,36 @@ export async function relayTranscribe(audioBase64: string, mime: string): Promis
 
 export interface AiRelayStatus {
   chat: {
-    openRouter: boolean;
-    models: Array<{ id: string; state: "ok" | "cooldown" | "dead"; failures: number }>;
+    deepseek: boolean;
+    model: string;
     zaiFallback: true;
-    lastModel: string | null;
+    lastProvider: "deepseek" | "zai" | null;
+    lastError: string | null;
   };
-  vision: { openRouter: boolean; models: string[] };
+  vision: { provider: "zai" };
   transcription: {
     groq: boolean;
     model: string;
-    openRouterOmni: boolean;
     zaiFallback: true;
-    lastProvider: "groq" | "openrouter" | "zai" | null;
+    lastProvider: "groq" | "zai" | null;
     lastError: string | null;
   };
 }
 
 /** État instantané du relais (aucune clé, aucun secret). */
 export function relayStatus(): AiRelayStatus {
-  const chat = chatModels().map((id) => {
-    const state = modelState(id);
-    return {
-      id,
-      state: state.dead ? ("dead" as const) : state.cooldownUntil > Date.now() ? ("cooldown" as const) : ("ok" as const),
-      failures: state.failures,
-    };
-  });
   return {
     chat: {
-      openRouter: openRouterConfigured(),
-      models: chat,
+      deepseek: deepSeekConfigured(),
+      model: deepSeekModel(),
       zaiFallback: true,
-      lastModel: lastChatModel,
+      lastProvider: lastChatProvider,
+      lastError: lastChatError,
     },
-    vision: { openRouter: openRouterConfigured(), models: visionModels() },
+    vision: { provider: "zai" },
     transcription: {
       groq: groqConfigured(),
       model: GROQ_TRANSCRIPTION_MODEL,
-      openRouterOmni: openRouterConfigured(),
       zaiFallback: true,
       lastProvider: lastTranscriptionProvider,
       lastError: lastTranscriptionError,

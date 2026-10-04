@@ -2,9 +2,9 @@
 // CVDirect WhatsApp — Module IA dédié (SERVEUR)
 // Extraction CV depuis un texte brut, une photo (VLM) ou une
 // DICTÉE VOCALE (transcription), transcription d'offre, rédaction
-// de lettre. Toutes les capacités passent par le RELAI multi-
-// fournisseurs (ai-relay.ts : OpenRouter 10 modèles gratuits qui
-// se relaient → repli z-ai). Sorties TOUJOURS plafonnées et typées.
+// de lettre. Toutes les capacités passent par le RELAIS
+// (ai-relay.ts : API officielle DeepSeek → repli z-ai ; la vision
+// est z-ai VLM). Sorties TOUJOURS plafonnées et typées.
 // ============================================================
 
 import { randomUUID } from "node:crypto";
@@ -37,12 +37,12 @@ function languageInstruction(lang: BotLang): string {
   return `ALWAYS write all textual values in impeccable professional ${langName(lang)} (language code "${lang}"). Keep proper nouns (names, companies, places) as written by the candidate.`;
 }
 
-/** Appel LLM via le relais (OpenRouter → z-ai). */
+/** Appel LLM via le relais (DeepSeek → z-ai). */
 async function complete(system: string, user: string): Promise<string> {
   return relayComplete(system, user);
 }
 
-/** Appel VLM (vision) via le relais (OpenRouter vision → z-ai VLM). */
+/** Appel VLM (vision) — z-ai VLM (l'API DeepSeek n'expose pas de vision). */
 async function completeVision(system: string, prompt: string, imageBase64: string, mime: string): Promise<string> {
   return relayVision(system, prompt, imageBase64, mime);
 }

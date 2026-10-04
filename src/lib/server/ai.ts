@@ -1,10 +1,10 @@
 // ============================================================
 // CVDirect — Module IA (SERVEUR UNIQUEMENT)
 // Génération de lettres de motivation, d'accroches de CV et
-// amélioration de textes. Passent désormais toutes par le RELAI
-// multi-fournisseurs (ai-relay.ts : OpenRouter — 10 modèles
-// gratuits qui se relaient → repli z-ai-web-dev-sdk). Sorties
-// plafonnées, contrat des fonctions publiques inchangé.
+// amélioration de textes. Passent toutes par le RELAIS
+// (ai-relay.ts : API officielle DeepSeek — platform.deepseek.com
+// → repli z-ai-web-dev-sdk). Sorties plafonnées, contrat des
+// fonctions publiques inchangé.
 // ============================================================
 
 import { relayComplete } from "@/lib/server/ai-relay";
@@ -14,7 +14,7 @@ import type {
   AiImproveTextRequest,
 } from "@/lib/validators";
 
-/** Appel LLM via le relais (OpenRouter → z-ai). */
+/** Appel LLM via le relais (DeepSeek → z-ai). */
 async function complete(system: string, user: string): Promise<string> {
   return relayComplete(system, user);
 }
