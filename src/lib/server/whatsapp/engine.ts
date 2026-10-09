@@ -12,7 +12,7 @@ import type { Prisma, WDocument, WSubscription, WTransaction, WUser } from "@pri
 import { db } from "@/lib/server/db";
 import { consumeRateLimit } from "@/lib/server/rate-limit";
 import type { CvData, Education, Experience, LanguageItem, LetterData, SkillItem } from "@/lib/types";
-import { getWhatsAppSettings, type WhatsAppSettings } from "./settings";
+import { getWhatsAppSettings, waBotLink, type WhatsAppSettings } from "./settings";
 import { journalMessage, journalOutgoing } from "./journal";
 import { journalBodyOf, journalBodyOfIncoming, type WInMessage, type WOutMessage } from "./messages";
 import { canonWaPhoneDigits } from "./phones";
@@ -24,6 +24,7 @@ import {
   extractCvFromText,
   extractCvFromVoiceText,
   extractOfferText,
+  generateCvAccroche,
   isCurrentKeyword,
   normalizeDate,
   type DemandeTone,
@@ -32,6 +33,7 @@ import {
 } from "./ai";
 import { relayTranscribe } from "@/lib/server/ai-relay";
 import { extractPdfText, renderFirstPagePng } from "./pdf";
+import { applyPreviewWatermark } from "./pdf/watermark";
 import {
   generateCvDocumentPdf,
   generateDemandeDocumentPdf,
@@ -670,14 +672,13 @@ function buttonsMessage(text: string, buttons: ReadonlyArray<{ id: string; label
 }
 
 async function welcomeMessages(settings: WhatsAppSettings, lang: BotLang): Promise<WOutMessage[]> {
-  // Task 36 : comptes ACTIFS par catégorie (tri de l'interface « Gestion
-  // des modèles ») — l'accueil annonce le nombre réellement proposé.
-  // Task 39 : la demande d'emploi est SUSPENDUE (tri du propriétaire) —
-  // plus d'option d'accueil ; seuls CV, Lettre et le pack CV+Lettre
-  // restent proposés (l'affiliation et les offres demeurent).
-  // Correction UX (retour utilisateur) : AUCUN prix ici — simplement
-  // « Créer quoi ? Nos services » + la nature des choix ; les tarifs
-  // vivent dans « Nos offres » et au moment de payer.
+  // Retour utilisateur (Task 44) : menu HYPER SIMPLE — exactement 4
+  // choix (CV, Lettre, CV + Lettre, Affiliation), aucun prix, aucune
+  // offre : les tarifs vivent APRÈS l'approbation de l'aperçu final.
+  // Les 4 options partent en quick replies tappables (Zernio en
+  // accepte jusqu'à 13) + texte numéroté lisible.
+  // Task 39 : la demande d'emploi reste SUSPENDUE (tri propriétaire).
+  void settings;
   const counts = await templateCounts();
   return [
     {
@@ -703,7 +704,6 @@ async function welcomeMessages(settings: WhatsAppSettings, lang: BotLang): Promi
           label: t(lang, "welcome.opt.pack"),
           description: t(lang, "welcome.opt.pack.desc"),
         },
-        { id: BUTTONS.menuOffers, label: t(lang, "welcome.opt.offers"), description: t(lang, "welcome.opt.offers.desc") },
         {
           id: BUTTONS.menuAffiliation,
           label: t(lang, "welcome.opt.affiliation"),
@@ -777,8 +777,9 @@ async function templateGalleryMessages(category: WTemplateCategory, lang: BotLan
 function resolveTemplateChoice(
   category: WTemplateCategory,
   message: WInMessage,
+  lang: BotLang = DEFAULT_LANG,
 ): string | undefined {
-  const action = message.kind === "button" ? message.buttonId : message.kind === "list_reply" ? message.listId : undefined;
+  const action = actionOf(message, lang);
   if (action !== undefined) {
     // Nouveau format : tpl_<id>
     const fromAction = waTemplateIdFromAction(action);
@@ -971,6 +972,101 @@ function bareText(text: string): string {
     .replace(/[^\p{L}\p{N}\s]/gu, " ")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+/** Normalisation renforcée pour la correspondance des libellés de
+ *  boutons : minuscules, sans accents, SANS apostrophes (ni ’ ni '),
+ *  sans emojis ni ponctuation — « ✅ C'est bon » devient « cest bon ». */
+function keyNorm(text: string): string {
+  return deaccentLower(text)
+    .replace(/['’`´]/g, "")
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** Libellés de boutons STATIQUES (sans interpolation) → action id.
+ *  CAUSE RACINE DES BOUCLES SIGNALÉES (retour utilisateur, captures
+ *  6 & 9) : un tap WhatsApp revient parfois en TEXTE portant le
+ *  libellé complet AVEC son emoji (« ✅ C'est bon », « ✅ Valider ») —
+ *  l'égalité exacte `flat === "c'est bon"` ne matchait JAMAIS « ✅ c'est
+ *  bon » → l'étape se ré-affichait en boucle. Ce résolveur restaure
+ *  l'action id depuis le libellé tapé, pour TOUTES les étapes d'un coup. */
+const BUTTON_LABELS_BY_ID: ReadonlyArray<{ id: string; keys: readonly BotMessageKey[] }> = [
+  { id: BUTTONS.menuCv, keys: ["welcome.opt.cv"] },
+  { id: BUTTONS.menuLetter, keys: ["welcome.opt.letter", "deliver.btn.letter"] },
+  { id: BUTTONS.menuPack, keys: ["welcome.opt.pack"] },
+  { id: BUTTONS.menuAffiliation, keys: ["welcome.opt.affiliation", "deliver.btn.affiliation"] },
+  { id: BUTTONS.menuOffers, keys: ["welcome.opt.offers"] },
+  { id: BUTTONS.backMenu, keys: ["common.btn.menu"] },
+  { id: BUTTONS.skipStep, keys: ["common.btn.skip"] },
+  { id: BUTTONS.modeFill, keys: ["cvMode.btn.fill"] },
+  { id: BUTTONS.modePhoto, keys: ["cvMode.btn.photo"] },
+  { id: BUTTONS.modeVoice, keys: ["cvMode.btn.voice"] },
+  { id: BUTTONS.cvPhotoAdd, keys: ["cvPhoto.btn.add"] },
+  { id: BUTTONS.cvPhotoSkip, keys: ["cvPhoto.btn.skip"] },
+  { id: BUTTONS.cvPhotoReplace, keys: ["cvPhoto.btn.another"] },
+  { id: BUTTONS.previewGetPdf, keys: ["preview.btn.getPdf", "cvPhoto.btn.preview"] },
+  { id: BUTTONS.previewEdit, keys: ["preview.btn.edit"] },
+  { id: BUTTONS.previewCancel, keys: ["preview.btn.cancel"] },
+  { id: BUTTONS.cvConfirmOk, keys: ["cvConfirm.btn.ok"] },
+  { id: BUTTONS.cvConfirmEdit, keys: ["cvConfirm.btn.edit"] },
+  { id: BUTTONS.expAdd, keys: ["cvExperience.btn.add"] },
+  { id: BUTTONS.expDone, keys: ["cvExperience.btn.done"] },
+  { id: BUTTONS.ltValidate, keys: ["draft.btn.validate"] },
+  { id: BUTTONS.ltAdjustTone, keys: ["draft.btn.adjust"] },
+  { id: BUTTONS.ltRegenerate, keys: ["draft.btn.regenerate"] },
+  { id: BUTTONS.ltToneProfessionnel, keys: ["ltTone.opt.professionnel"] },
+  { id: BUTTONS.ltToneEnthousiaste, keys: ["ltTone.opt.enthousiaste"] },
+  { id: BUTTONS.ltToneDirect, keys: ["ltTone.opt.direct"] },
+  { id: BUTTONS.gdprConfirm, keys: ["gdpr.btn.confirm"] },
+  { id: BUTTONS.gdprCancel, keys: ["gdpr.btn.cancel"] },
+  { id: BUTTONS.affiliateEarnings, keys: ["affiliate.btn.earnings"] },
+  { id: BUTTONS.payoutRequest, keys: ["payout.btn.withdraw"] },
+  // NB : les boutons DYNAMIQUES ({{price}} — pack/forfait/unité) ne sont
+  // pas résolvables par libellé exact ; leurs étapes gardent des branches
+  // textes dédiées (préfixe « pack » / « forfait » / includes).
+];
+
+const buttonLabelCache = new Map<BotLang, Map<string, string>>();
+
+/** Map<libellé normalisé, action id> pour la langue (construit une fois). */
+function buttonLabelMap(lang: BotLang): Map<string, string> {
+  let cache = buttonLabelCache.get(lang);
+  if (cache === undefined) {
+    cache = new Map<string, string>();
+    for (const entry of BUTTON_LABELS_BY_ID) {
+      for (const key of entry.keys) {
+        const label = t(lang, key);
+        if (label !== "") {
+          const norm = keyNorm(label);
+          if (norm !== "") cache.set(norm, entry.id);
+        }
+      }
+    }
+    buttonLabelCache.set(lang, cache);
+  }
+  return cache;
+}
+
+/** Retrouve l'action id d'un bouton tapé dont le libellé est revenu
+ *  en TEXTE (exactitude stricte après normalisation : un texte libre
+ *  ne peut JAMAIS matcher par accident). */
+function resolveButtonByText(lang: BotLang, text: string): string | undefined {
+  const norm = keyNorm(text);
+  if (norm === "") return undefined;
+  return buttonLabelMap(lang).get(norm);
+}
+
+/** Action d'un message entrant : payload natif (button/list_reply), sinon
+ *  résolution par libellé tapé (fix des boucles d'approbation). */
+function actionOf(message: WInMessage, lang: BotLang): string | undefined {
+  const native =
+    message.kind === "button" ? message.buttonId : message.kind === "list_reply" ? message.listId : undefined;
+  if (native !== undefined) return native;
+  const text = (message.text ?? "").trim();
+  if (text === "") return undefined;
+  return resolveButtonByText(lang, text);
 }
 
 /** Nom affichable d'un template (repli : l'id brut). */
@@ -1290,11 +1386,25 @@ async function tryExtractCv(message: WInMessage, lang: BotLang): Promise<Extract
   }
   if (message.kind === "document" && message.documentBase64) {
     const bytes = new Uint8Array(Buffer.from(message.documentBase64, "base64"));
-    const text = await extractPdfText(bytes);
-    if (text.trim().length < 60) {
-      throw new Error("PDF illisible (probablement scanné) — demander une photo");
+    let text = "";
+    try {
+      text = await extractPdfText(bytes);
+    } catch {
+      // PDF corrompu/illisible en texte → tentative visuelle ci-dessous.
     }
-    return extractCvFromText(text, lang);
+    if (text.trim().length >= 60) {
+      return extractCvFromText(text, lang);
+    }
+    // Task 44 — PDF SCANNÉ (pas de couche texte, cause racine de
+    // « Je n'ai pas réussi à lire ce document ») : la 1ʳᵉ page est
+    // RENDUE en image et lue par le VLM — même chemin qu'une photo.
+    try {
+      const png = await renderFirstPagePng(bytes, 1.2);
+      return extractCvFromImage(png.toString("base64"), "image/png", lang);
+    } catch (error) {
+      console.error("[whatsapp/engine] PDF scanné illisible même en rendu visuel :", error);
+      throw new Error("PDF illisible — demander une photo nette du CV");
+    }
   }
   return null;
 }
@@ -1474,6 +1584,52 @@ function buildCvData(context: EngineContext): CvData {
   };
 }
 
+/** Construit les messages d'APERÇU : PNG filigrané + PDF téléchargeable
+ *  filigrané (lien wa.me cliquable) + boutons. Le PDF PROPRE (sans
+ *  filigrane) reste stocké dans WDocument.pdfBase64 pour la livraison
+ *  post-paiement — l'aperçu fait la promotion du service (retour
+ *  utilisateur Task 44 : le filigrane couvre tout le document et un
+ *  lien cliquable ouvre le bot WhatsApp de génération de CV). */
+async function previewMessages(
+  kind: "cv" | "lettre" | "demande",
+  cleanPdfBytes: Uint8Array,
+  settings: WhatsAppSettings,
+  lang: BotLang,
+  holderName: string,
+  caption: string,
+): Promise<{ messages: WOutMessage[]; previewBase64: string }> {
+  // PDF filigrané (repli propre si le module échoue — jamais bloquant).
+  let previewPdf: Uint8Array = Buffer.from(cleanPdfBytes);
+  try {
+    previewPdf = await applyPreviewWatermark(Buffer.from(cleanPdfBytes), { waLink: waBotLink(settings) });
+  } catch (error) {
+    console.error("[whatsapp/engine] filigrane aperçu impossible (repli PDF propre) :", error);
+  }
+  const png = await renderFirstPagePng(previewPdf);
+  const previewBase64 = png.toString("base64");
+  const previewPdfBuffer = Buffer.from(previewPdf);
+  const prefix = kind === "cv" ? "CV" : kind === "lettre" ? "Lettre" : "Demande";
+  const dateLabel = new Date().toISOString().slice(0, 10);
+  const filename = `apercu-${prefix}-${slugify(holderName) || "CVDirect"}-${dateLabel}.pdf`;
+  return {
+    previewBase64,
+    messages: [
+      { kind: "image", imageBase64: previewBase64, imageMime: "image/png", imageCaption: caption },
+      {
+        kind: "document",
+        documentBase64: previewPdfBuffer.toString("base64"),
+        documentFilename: filename,
+        documentCaption: t(lang, "preview.docCaption"),
+      },
+      buttonsMessage(t(lang, "preview.text"), [
+        { id: BUTTONS.previewGetPdf, label: t(lang, "preview.btn.getPdf") },
+        { id: BUTTONS.previewEdit, label: t(lang, "preview.btn.edit") },
+        { id: BUTTONS.previewCancel, label: t(lang, "preview.btn.cancel") },
+      ]),
+    ],
+  };
+}
+
 async function generateCvAndPreview(user: WUser, context: EngineContext, settings: WhatsAppSettings, lang: BotLang): Promise<WOutMessage[]> {
   const cv = context.cv ?? {};
   const template = context.template ?? "sobre";
@@ -1490,14 +1646,49 @@ async function generateCvAndPreview(user: WUser, context: EngineContext, setting
     }
   }
 
+  // Task 44 — l'IA rédige l'accroche du CV (comme elle rédige la lettre) :
+  // les 2 documents sont écrits séparément, aux formulations distinctes.
+  // Repli silencieux : l'accroche existante (ou son absence) est conservée.
+  let summary = cap(cv.summary, 1200);
+  const accrocheJob = cap(cv.jobTitle, 120);
+  if (accrocheJob !== "") {
+    try {
+      const skills = (cv.skills ?? []).slice(0, 10).map((skill) => skill.name).join(", ");
+      const highlights = (cv.experiences ?? [])
+        .slice(0, 3)
+        .map((experience) => [experience.position, experience.company].filter((part) => part !== "").join(" — "))
+        .join(" ; ");
+      summary = await withAiRetry(() =>
+        generateCvAccroche({
+          jobTitle: accrocheJob,
+          keySkills: skills !== "" ? skills : undefined,
+          highlights: highlights !== "" ? highlights : undefined,
+          currentSummary: summary !== "" ? summary : undefined,
+          lang,
+        }),
+      );
+      // L'accroche IA devient la référence du contexte (la lettre du pack
+      // l'utilisera pour volontairement VARIER ses formulations).
+      context.cv = { ...cv, summary };
+    } catch (error) {
+      console.error("[whatsapp/engine] accroche IA impossible (accroche existante conservée) :", error);
+    }
+  }
+
   const cvData: CvData = {
     ...buildCvData(context),
     photoBase64,
   };
 
   const pdfBytes = await generateCvDocumentPdf(cvData, template, lang);
-  const png = await renderFirstPagePng(pdfBytes);
-  const previewBase64 = png.toString("base64");
+  const { messages: previewKindMessages, previewBase64 } = await previewMessages(
+    "cv",
+    pdfBytes,
+    settings,
+    lang,
+    cvData.fullName,
+    t(lang, "cvPreview.caption"),
+  );
 
   const shared = {
     type: "cv",
@@ -1521,14 +1712,7 @@ async function generateCvAndPreview(user: WUser, context: EngineContext, setting
     await db.wUser.update({ where: { id: user.id }, data: { name: cvData.fullName } }).catch(() => undefined);
   }
 
-  const messages: WOutMessage[] = [
-    { kind: "image", imageBase64: previewBase64, imageMime: "image/png", imageCaption: t(lang, "cvPreview.caption") },
-    buttonsMessage(t(lang, "cvPreview.text"), [
-      { id: BUTTONS.previewGetPdf, label: t(lang, "preview.btn.getPdf") },
-      { id: BUTTONS.previewEdit, label: t(lang, "preview.btn.edit") },
-      { id: BUTTONS.previewCancel, label: t(lang, "preview.btn.cancel") },
-    ]),
-  ];
+  const messages: WOutMessage[] = previewKindMessages;
   // Session arabe : les polices PDF (WinAnsi) ne couvrent pas l'arabe —
   // le document est généré en anglais, avec notice transparente en tête.
   if (lang === "ar") {
@@ -1553,7 +1737,44 @@ async function findLatestCvIdentity(userId: string): Promise<PartialCv | null> {
     phone: readString(data.phone) ?? "",
     address: readString(data.address) ?? "",
     city: readString(data.city) ?? "",
+    summary: readString(data.summary) ?? "",
     skills,
+  };
+}
+
+/** Point d'entrée du parcours lettre (Task 44 — raccourci) : poste déjà
+ *  connu (CV de session, contexte lettre ou dernier CV en base) → lt_job
+ *  SAUTÉ, droit à l'annonce avec le poste annoncé ; sinon question du
+ *  poste visé (avec exemple d'éléments attendus). */
+async function letterEntryStep(
+  user: WUser,
+  context: EngineContext,
+  lang: BotLang,
+  ack?: string,
+): Promise<DispatchResult> {
+  const knownJob =
+    cap(context.letter?.jobTitle, 120) ||
+    cap(context.cv?.jobTitle, 120) ||
+    cap((await findLatestCvIdentity(user.id))?.jobTitle, 120);
+  const prefix = ack !== undefined && ack !== "" ? `${ack}\n\n` : "";
+  if (knownJob !== "") {
+    context.letter = { ...context.letter, jobTitle: knownJob };
+    // UN message : annonce du poste conservé + question annonce + bouton
+    // « ⏭️ Passer » (le prompt d'offre est TOUJOURS skippable).
+    return {
+      step: "lt_offer",
+      context,
+      messages: [
+        buttonsMessage(`${prefix}${t(lang, "ltJob.known", { job: knownJob })}\n\n${t(lang, "ltOffer.prompt")}`, [
+          { id: BUTTONS.skipStep, label: t(lang, "common.btn.skip") },
+        ]),
+      ],
+    };
+  }
+  return {
+    step: "lt_job",
+    context,
+    messages: [textMessage(`${prefix}${t(lang, "ltJob.prompt")}`)],
   };
 }
 
@@ -1596,8 +1817,14 @@ async function generateLetterAndPreview(user: WUser, context: EngineContext, set
   };
 
   const pdfBytes = await generateLetterDocumentPdf(letterData, context.letter?.template ?? "standard", lang);
-  const png = await renderFirstPagePng(pdfBytes);
-  const previewBase64 = png.toString("base64");
+  const { messages, previewBase64 } = await previewMessages(
+    "lettre",
+    pdfBytes,
+    settings,
+    lang,
+    senderName,
+    t(lang, "ltPreview.caption"),
+  );
 
   const doc = await db.wDocument.create({
     data: {
@@ -1615,14 +1842,7 @@ async function generateLetterAndPreview(user: WUser, context: EngineContext, set
   context.lastDocId = doc.id;
   context.lastTxUuid = undefined;
 
-  return [
-    { kind: "image", imageBase64: previewBase64, imageMime: "image/png", imageCaption: t(lang, "ltPreview.caption") },
-    buttonsMessage(t(lang, "ltPreview.text"), [
-      { id: BUTTONS.previewGetPdf, label: t(lang, "preview.btn.getPdf") },
-      { id: BUTTONS.previewEdit, label: t(lang, "preview.btn.edit") },
-      { id: BUTTONS.previewCancel, label: t(lang, "preview.btn.cancel") },
-    ]),
-  ];
+  return messages;
 }
 
 // ------------------------------------------------------------
@@ -1669,8 +1889,14 @@ async function generateDemandeAndPreview(user: WUser, context: EngineContext, se
   };
 
   const pdfBytes = await generateDemandeDocumentPdf(demandeData, template, lang);
-  const png = await renderFirstPagePng(pdfBytes);
-  const previewBase64 = png.toString("base64");
+  const { messages, previewBase64 } = await previewMessages(
+    "demande",
+    pdfBytes,
+    settings,
+    lang,
+    demandeData.applicantName,
+    t(lang, "dePreview.caption"),
+  );
 
   const doc = await db.wDocument.create({
     data: {
@@ -1688,14 +1914,7 @@ async function generateDemandeAndPreview(user: WUser, context: EngineContext, se
   context.lastDocId = doc.id;
   context.lastTxUuid = undefined;
 
-  return [
-    { kind: "image", imageBase64: previewBase64, imageMime: "image/png", imageCaption: t(lang, "dePreview.caption") },
-    buttonsMessage(t(lang, "dePreview.text"), [
-      { id: BUTTONS.previewGetPdf, label: t(lang, "preview.btn.getPdf") },
-      { id: BUTTONS.previewEdit, label: t(lang, "preview.btn.edit") },
-      { id: BUTTONS.previewCancel, label: t(lang, "preview.btn.cancel") },
-    ]),
-  ];
+  return messages;
 }
 
 function paymentMessage(uuid: string, amount: number, currency: string, lang: BotLang, intro?: string): WOutMessage {
@@ -1833,7 +2052,7 @@ async function handleDocPay(
   lang: BotLang,
 ): Promise<DispatchResult> {
   const step = context.docType === "lettre" ? "lt_pay" : context.docType === "demande" ? "de_pay" : "cv_pay";
-  const action = message.kind === "button" ? message.buttonId : message.kind === "list_reply" ? message.listId : undefined;
+  const action = actionOf(message, lang);
 
   if (action === BUTTONS.previewGetPdf) {
     const docId = context.lastDocId;
@@ -2298,7 +2517,7 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
   const step = input.step;
   const text = (message.text ?? "").trim();
   const flat = deaccentLower(text);
-  const action = message.kind === "button" ? message.buttonId : message.kind === "list_reply" ? message.listId : undefined;
+  const action = actionOf(message, lang);
 
   // ---- Commandes globales (n'importe quelle étape) ----
   // Task 24 : synonymes anglais AJOUTÉS — les français restent prioritaires.
@@ -2402,12 +2621,12 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
     if (action === BUTTONS.menuLetter || flat.includes("lettre") || flat.includes("motivation") || flat.includes("letter") || flat.includes("carta") || flat.includes("anschreiben")) {
       context.docType = "lettre";
       // Task 39 — lettre universelle unique : UN seul modèle actif →
-      // pas de galerie (aucun choix à faire) : modèle présélectionné,
-      // droit au poste visé. Plusieurs modèles actifs → galerie normale.
+      // pas de galerie (aucun choix à faire) : modèle présélectionné.
+      // Task 44 — raccourci : poste déjà connu → lt_job SAUTÉ.
       const letterTemplates = await activeTemplatesByCategory("lettre");
       if (letterTemplates.length === 1) {
         context.letter = { ...context.letter, template: letterTemplates[0].id };
-        return { step: "lt_job", context, messages: [textMessage(t(lang, "ltJob.prompt"))] };
+        return letterEntryStep(user, context, lang);
       }
       return { step: "lt_template", context, messages: await templateGalleryMessages("lettre", lang) };
     }
@@ -2459,7 +2678,7 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
     // directement le parcours (même comportement que le choix CV/Lettre
     // de l'accueil) — plus d'écran « Continuer / Changer » intermédiaire.
     // (1) Choix (action tpl_*, ids historiques, texte flou) → cv_mode immédiat.
-    const choice = resolveTemplateChoice("cv", message);
+    const choice = resolveTemplateChoice("cv", message, lang);
     if (choice !== undefined) {
       context.template = choice;
       return { step: "cv_mode", context, messages: [cvModeButtons(lang, choice)] };
@@ -2877,15 +3096,11 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
   if (step === "lt_template") {
     // Correction UX (retour utilisateur) : même logique que le parcours
     // CV — le choix POURSUIT directement (accusé court + question suivante).
-    // (1) Choix → lt_job immédiat.
-    const choice = resolveTemplateChoice("lettre", message);
+    // (1) Choix → poste visé (SAUTÉ si déjà connu — Task 44 raccourci).
+    const choice = resolveTemplateChoice("lettre", message, lang);
     if (choice !== undefined) {
       context.letter = { ...context.letter, template: choice };
-      return {
-        step: "lt_job",
-        context,
-        messages: [textMessage(`${tplChosenAck("lettre", choice, lang)}\n\n${t(lang, "ltJob.prompt")}`)],
-      };
+      return letterEntryStep(user, context, lang, tplChosenAck("lettre", choice, lang));
     }
     // (2) Changement explicite → SEULE voie de réinitialisation : galerie.
     if (action === BUTTONS.templateChange || isTemplateChangeText(flat)) {
@@ -2893,7 +3108,7 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
     }
     // (3) Confirmation tardive (vieil écran « Continuer ») → on AVANCE.
     if ((action === BUTTONS.templateConfirm || isTemplateConfirmText(flat)) && context.letter?.template !== undefined) {
-      return { step: "lt_job", context, messages: [textMessage(t(lang, "ltJob.prompt"))] };
+      return letterEntryStep(user, context, lang);
     }
     // (4) Entrée non reconnue → galerie complète.
     return { step: "lt_template", context, messages: await templateGalleryMessages("lettre", lang) };
@@ -3037,7 +3252,7 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
     // Correction UX (retour utilisateur) : même logique que le parcours
     // CV — le choix POURSUIT directement (accusé court + question suivante).
     // (1) Choix → de_job immédiat.
-    const choice = resolveTemplateChoice("demande", message);
+    const choice = resolveTemplateChoice("demande", message, lang);
     if (choice !== undefined) {
       context.template = choice;
       return {
@@ -3101,8 +3316,11 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
   }
 
   if (step === "de_draft") {
+    // Le libellé « ✅ Valider » (même clé i18n que la lettre) se résout en
+    // ltValidate — accepté ici aussi (fix boucle, parcours demande historique).
     if (
       action === BUTTONS.deValidate ||
+      action === BUTTONS.ltValidate ||
       flat === "valider" ||
       flat === "ok" ||
       flat === "validate" ||
@@ -3119,11 +3337,12 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
         return { step: "welcome", context, messages: [textMessage(t(lang, "deGen.err"))] };
       }
     }
-    if (action === BUTTONS.deAdjustTone || flat.includes("ajuster") || flat.includes("adjust") || flat.includes("ajustar")) {
+    if (action === BUTTONS.deAdjustTone || action === BUTTONS.ltAdjustTone || flat.includes("ajuster") || flat.includes("adjust") || flat.includes("ajustar")) {
       return { step: "de_tone", context, messages: [deToneList(lang)] };
     }
     if (
       action === BUTTONS.deRegenerate ||
+      action === BUTTONS.ltRegenerate ||
       flat.includes("regenerer") ||
       flat.includes("regenerate") ||
       flat.includes("redo") ||
@@ -3241,6 +3460,10 @@ async function draftLetterStep(user: WUser, context: EngineContext, lang: BotLan
       .slice(0, 10)
       .map((skill) => skill.name)
       .join(", ");
+    // Task 44 — anti-similitude : la lettre connaît l'accroche du CV pour
+    // volontairement VARIER ses formulations (les 2 documents se
+    // complètent, jamais ne se répètent).
+    const cvSummary = sessionCv?.summary ?? identity?.summary ?? "";
     const draft = await withAiRetry(() =>
       draftCoverLetter({
         jobTitle,
@@ -3248,6 +3471,7 @@ async function draftLetterStep(user: WUser, context: EngineContext, lang: BotLan
         offer: letter.offer,
         applicantName,
         keySkills: keySkills !== "" ? keySkills : undefined,
+        cvSummary: cvSummary !== "" ? cvSummary : undefined,
         tone: letter.tone ?? "professionnel",
         lang,
       }),

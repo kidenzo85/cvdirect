@@ -493,6 +493,10 @@ export interface DraftCoverLetterInput {
   offer?: string;
   applicantName?: string;
   keySkills?: string;
+  /** Accroche du CV du candidat (parcours « CV + Lettre ») : la lettre
+   *  doit volontairement VARIER ses formulations par rapport à cette
+   *  accroche — jamais de recopiage (retour utilisateur Task 44). */
+  cvSummary?: string;
   tone?: LetterTone;
   /** Langue de session — langue de sortie de la lettre (défaut fr). */
   lang?: BotLang;
@@ -503,6 +507,69 @@ export interface DraftedLetter {
   salutation: string;
   body: string;
   closing: string;
+}
+
+// ------------------------------------------------------------
+// Accroche de CV (Task 44 — l'IA rédige les 2 documents)
+// ------------------------------------------------------------
+
+export interface GenerateCvAccrocheInput {
+  jobTitle: string;
+  /** Compétences clés (noms séparés par des virgules) */
+  keySkills?: string;
+  /** Réalisations marquantes / missions principales (texte libre court) */
+  highlights?: string;
+  /** Années d'expérience, si connues */
+  yearsExperience?: string;
+  /** Accroche existante saisie par l'utilisateur : base à sublimer (jamais trahie) */
+  currentSummary?: string;
+  /** Langue de session — langue de sortie du document (défaut fr). */
+  lang?: BotLang;
+}
+
+/** Rédige l'accroche (section « Profil ») du CV — 2-3 phrases percutantes.
+ *  L'IA est sollicitée pour CHAQUE document du parcours (retour utilisateur
+ *  Task 44) : le CV et la lettre sont rédigés séparément, avec des angles
+ *  volontairement différents. Texte non vide ou exception. */
+export async function generateCvAccroche(input: GenerateCvAccrocheInput): Promise<string> {
+  const docLang = outputDocLang(input.lang);
+  const isFr = docLang === "fr";
+  const system = [
+    isFr
+      ? "Tu es un expert francophone de la rédaction de CV."
+      : `You are an expert CV writer. ${languageInstruction(docLang)}`,
+    isFr
+      ? "Tu rédiges des accroches de CV (section « Profil ») : 2 à 3 phrases, 40 à 70 mots,"
+      : "You write CV profile summaries: 2 to 3 sentences, 40 to 70 words,",
+    "à la troisième personne implicite (style CV, sans « je »), orientées valeur apportée aux employeurs.",
+    isFr
+      ? "Interdictions : guillemets autour du texte, markdown, listes, titres, emojis, préambule."
+      : "Forbidden: surrounding quotes, markdown, lists, headings, emojis, preamble.",
+    isFr
+      ? "Réponds UNIQUEMENT par le texte de l'accroche."
+      : "Answer ONLY with the summary text.",
+  ].join(" ");
+
+  const user = [
+    `Poste visé / domaine : ${input.jobTitle}`,
+    input.yearsExperience ? `Années d'expérience : ${input.yearsExperience}` : "",
+    input.keySkills ? `Compétences clés : ${input.keySkills}` : "",
+    input.highlights ? `Réalisations marquantes : ${cap(input.highlights, 1200)}` : "",
+    input.currentSummary ? `Éléments fournis par le candidat (à respecter, à sublimer sans inventer) : ${cap(input.currentSummary, 1200)}` : "",
+    "",
+    isFr ? "Rédige l'accroche." : "Write the profile summary.",
+  ]
+    .filter((line) => line !== "")
+    .join("\n");
+
+  const raw = await complete(system, user);
+  const cleaned = raw
+    .replace(/^```(?:text)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .replace(/^["«»\s]+|["«»\s]+$/g, "")
+    .trim();
+  if (cleaned === "") throw new Error("Accroche IA vide");
+  return cap(cleaned, 600);
 }
 
 /** Valeurs de repli d'une lettre (JSON IA illisible) : françaises pour un
@@ -554,6 +621,9 @@ export async function draftCoverLetter(input: DraftCoverLetterInput): Promise<Dr
     salutationLine,
     "La formule de politesse est classique et complète.",
     "S'il est fourni, appuie-toi sur l'offre pour cibler précisément les attendus du poste.",
+    "Si l'accroche du CV du candidat est fournie : ne recopie AUCUNE de ses formulations —",
+    "la lettre raconte la MOTIVATION et la valeur pour CE poste, l'accroche résume le profil :",
+    "les deux documents doivent se compléter, jamais se répéter.",
     languageLine,
   ].join(" ");
 
@@ -562,6 +632,7 @@ export async function draftCoverLetter(input: DraftCoverLetterInput): Promise<Dr
     `Entreprise : ${input.company}`,
     input.applicantName ? `Nom du candidat : ${input.applicantName}` : "",
     input.keySkills ? `Compétences clés du candidat : ${input.keySkills}` : "",
+    input.cvSummary ? `Accroche du CV (à ne PAS recopier — varie les angles) : ${cap(input.cvSummary, 800)}` : "",
     input.offer ? `Offre à cibler :\n"""\n${cap(input.offer, 6000)}\n"""` : "",
     `Ton à adopter : ${TONE_INSTRUCTIONS[tone]}`,
     "",
