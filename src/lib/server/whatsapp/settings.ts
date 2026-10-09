@@ -33,6 +33,20 @@ export interface WhatsAppSettings {
   pdfRetentionDays: number;
   /** Devise d'affichage */
   currency: string;
+  /** Numéro WhatsApp du BOT (format international SANS « + » ni espaces,
+   *  ex : "12029087457") — utilisé par le filigrane des aperçus PDF et
+   *  les liens wa.me (Task 44-a). */
+  botNumber: string;
+}
+
+/**
+ * Numéro du bot par défaut : W_BUSINESS_NUMBER purgée de tout non-chiffre,
+ * sinon « 12029087457 » (numéro business de production). Lu une fois à
+ * l'initialisation du module (DEFAULTS est synchrone).
+ */
+function botNumberDefault(): string {
+  const digits = (process.env.W_BUSINESS_NUMBER ?? "").replace(/\D/g, "");
+  return /^\d{8,15}$/.test(digits) ? digits : "12029087457";
 }
 
 const DEFAULTS: WhatsAppSettings = {
@@ -47,6 +61,7 @@ const DEFAULTS: WhatsAppSettings = {
   subMonthlyQuota: 5,
   pdfRetentionDays: 30,
   currency: "XAF",
+  botNumber: botNumberDefault(),
 };
 
 const SETTING_KEY = "whatsapp_business";
@@ -71,6 +86,11 @@ function coerceSettings(raw: unknown): WhatsAppSettings {
     subMonthlyQuota: Math.round(num(value.subMonthlyQuota, DEFAULTS.subMonthlyQuota, 1, 100)),
     pdfRetentionDays: Math.round(num(value.pdfRetentionDays, DEFAULTS.pdfRetentionDays, 1, 3650)),
     currency: typeof value.currency === "string" && value.currency.trim() !== "" ? value.currency.trim().slice(0, 8) : DEFAULTS.currency,
+    // botNumber (Task 44-a) : digits 8-15 après strip, sinon défaut.
+    botNumber:
+      typeof value.botNumber === "string" && /^\d{8,15}$/.test(value.botNumber.replace(/\D/g, ""))
+        ? value.botNumber.replace(/\D/g, "")
+        : DEFAULTS.botNumber,
   };
 }
 
@@ -84,4 +104,45 @@ export async function getWhatsAppSettings(): Promise<WhatsAppSettings> {
     console.error("[whatsapp/settings] lecture impossible, défauts appliqués :", error);
     return { ...DEFAULTS };
   }
+}
+
+/**
+ * Persiste les paramètres métier (upsert WSetting « whatsapp_business »).
+ * La valeur est REVALIDÉE par coerceSettings avant écriture — la ligne
+ * en base reste toujours cohérente avec le contrat (Task 44-a : route
+ * admin /api/whatsapp/settings). Échec = exception remontée à la route.
+ */
+export async function saveWhatsAppSettings(next: WhatsAppSettings): Promise<WhatsAppSettings> {
+  const value = coerceSettings(next);
+  // Object literal explicite (le type interface seul n'a pas de
+  // signature d'index Prisma InputJsonValue).
+  const json = {
+    referralWindowDays: value.referralWindowDays,
+    commissionRate: value.commissionRate,
+    payoutThresholdXaf: value.payoutThresholdXaf,
+    cvPriceXaf: value.cvPriceXaf,
+    letterPriceXaf: value.letterPriceXaf,
+    demandePriceXaf: value.demandePriceXaf,
+    packPriceXaf: value.packPriceXaf,
+    subMonthlyPriceXaf: value.subMonthlyPriceXaf,
+    subMonthlyQuota: value.subMonthlyQuota,
+    pdfRetentionDays: value.pdfRetentionDays,
+    currency: value.currency,
+    botNumber: value.botNumber,
+  };
+  await db.wSetting.upsert({
+    where: { key: SETTING_KEY },
+    update: { value: json },
+    create: { key: SETTING_KEY, value: json },
+  });
+  return value;
+}
+
+/**
+ * Lien wa.me de démarrage du bot (message prérempli « bonjour ») construit
+ * depuis les paramètres métier courants (Task 44-a — filigrane des aperçus,
+ * cartes « Écrire au bot »…).
+ */
+export function waBotLink(settings: WhatsAppSettings): string {
+  return `https://wa.me/${settings.botNumber}?text=${encodeURIComponent("bonjour")}`;
 }

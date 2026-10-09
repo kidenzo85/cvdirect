@@ -45,6 +45,7 @@ import {
   PlugZap,
   RefreshCw,
   Reply,
+  Save,
   Sparkles,
   Trash2,
   Webhook,
@@ -154,6 +155,40 @@ interface ZernioWebhookRegisterResponse {
 /** Réponse générique minimale des routes de révocation. */
 interface ZernioOkResponse {
   ok: true;
+}
+
+/** Paramètres métier du bot WhatsApp (GET/POST /api/whatsapp/settings — Task 44-a). */
+interface WhatsAppBusinessSettings {
+  referralWindowDays: number;
+  commissionRate: number;
+  payoutThresholdXaf: number;
+  cvPriceXaf: number;
+  letterPriceXaf: number;
+  demandePriceXaf: number;
+  packPriceXaf: number;
+  subMonthlyPriceXaf: number;
+  subMonthlyQuota: number;
+  pdfRetentionDays: number;
+  currency: string;
+  botNumber: string;
+}
+
+/** Réponse de GET/POST /api/whatsapp/settings. */
+interface WhatsAppSettingsResponse {
+  ok: true;
+  settings: WhatsAppBusinessSettings;
+}
+
+/** Formulaire local « Paramètres métier » (chaque champ = texte d'input). */
+interface BusinessSettingsForm {
+  botNumber: string;
+  cvPriceXaf: string;
+  letterPriceXaf: string;
+  demandePriceXaf: string;
+  packPriceXaf: string;
+  subMonthlyPriceXaf: string;
+  subMonthlyQuota: string;
+  currency: string;
 }
 
 /** Résultat typé d'un appel API : succès OU message d'erreur FR. */
@@ -298,6 +333,20 @@ function truncateText(text: string, max = 120): string {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
+/** Mappe les paramètres métier serveur vers le formulaire local. */
+function settingsToForm(settings: WhatsAppBusinessSettings): BusinessSettingsForm {
+  return {
+    botNumber: settings.botNumber,
+    cvPriceXaf: String(settings.cvPriceXaf),
+    letterPriceXaf: String(settings.letterPriceXaf),
+    demandePriceXaf: String(settings.demandePriceXaf),
+    packPriceXaf: String(settings.packPriceXaf),
+    subMonthlyPriceXaf: String(settings.subMonthlyPriceXaf),
+    subMonthlyQuota: String(settings.subMonthlyQuota),
+    currency: settings.currency,
+  };
+}
+
 // ------------------------------------------------------------
 // Petit composant interne : puce d'état colorée
 // ------------------------------------------------------------
@@ -364,6 +413,12 @@ export function ZernioSandboxPanel() {
   const [webhookUrl, setWebhookUrl] = useState<string | null>(null);
   const [webhookTestFired, setWebhookTestFired] = useState<boolean | null>(null);
 
+  // Paramètres métier (Task 44-a) — carte « ⚙️ Paramètres métier ».
+  // null = API absente/erreur ou chargement en cours → carte MASQUÉE
+  // (le panneau ne casse jamais si la route ne répond pas).
+  const [businessSettings, setBusinessSettings] = useState<BusinessSettingsForm | null>(null);
+  const [settingsSaving, setSettingsSaving] = useState(false);
+
   // ----------------------------------------------------------
   // Chargement du statut (montage + bouton « Réessayer »/« Rafraîchir »)
   // ----------------------------------------------------------
@@ -391,6 +446,23 @@ export function ZernioSandboxPanel() {
     const frame = requestAnimationFrame(() => void loadStatus());
     return () => cancelAnimationFrame(frame);
   }, [loadStatus]);
+
+  // Chargement des paramètres métier au montage (indépendant du
+  // statut Zernio — échec silencieux : carte simplement masquée).
+  useEffect(() => {
+    let cancelled = false;
+    const frame = requestAnimationFrame(() => {
+      void (async () => {
+        const result = await zernioGet<WhatsAppSettingsResponse>("/api/whatsapp/settings", 15_000);
+        if (cancelled) return;
+        if (result.ok) setBusinessSettings(settingsToForm(result.data.settings));
+      })();
+    });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(frame);
+    };
+  }, []);
 
   // ----------------------------------------------------------
   // Webhook configuré ? (un webhook ACTIF écoutant message.received)
@@ -502,6 +574,86 @@ export function ZernioSandboxPanel() {
     await loadStatus({ silent: true });
     setRefreshing(false);
   }, [loadStatus, refreshing]);
+
+  // ----------------------------------------------------------
+  // Paramètres métier (Task 44-a) : édition locale + POST
+  // ----------------------------------------------------------
+
+  /** Met à jour UN champ du formulaire (contrôlé). */
+  const updateSettingsField = useCallback((key: keyof BusinessSettingsForm, value: string) => {
+    setBusinessSettings((current) => (current ? { ...current, [key]: value } : current));
+  }, []);
+
+  /** POST /api/whatsapp/settings : validation locale puis fusion serveur. */
+  const handleSaveSettings = useCallback(
+    async (event: FormEvent<HTMLFormElement>) => {
+      event.preventDefault();
+      if (businessSettings === null || settingsSaving) return;
+
+      const botNumber = businessSettings.botNumber.replace(/\D/g, "");
+      if (!/^\d{8,15}$/.test(botNumber)) {
+        toast.error("Numéro du bot invalide", {
+          description: "8 à 15 chiffres attendus (format international, sans « + » ni espaces).",
+        });
+        return;
+      }
+
+      const priceFields: Array<{ key: keyof BusinessSettingsForm; label: string }> = [
+        { key: "cvPriceXaf", label: "prix du CV" },
+        { key: "letterPriceXaf", label: "prix de la lettre" },
+        { key: "demandePriceXaf", label: "prix de la demande" },
+        { key: "packPriceXaf", label: "prix du pack" },
+        { key: "subMonthlyPriceXaf", label: "prix du forfait mensuel" },
+      ];
+      const payload: Record<string, number | string> = { botNumber };
+      for (const field of priceFields) {
+        const cleaned = businessSettings[field.key].replace(/\s/g, "");
+        const value = Number(cleaned);
+        if (!/^\d+$/.test(cleaned) || !Number.isFinite(value) || value < 0 || value > 10_000_000) {
+          toast.error(`Valeur invalide — ${field.label}`, {
+            description: "Entier entre 0 et 10 000 000.",
+          });
+          return;
+        }
+        payload[field.key] = Math.round(value);
+      }
+
+      const quotaText = businessSettings.subMonthlyQuota.replace(/\s/g, "");
+      const quota = Number(quotaText);
+      if (!/^\d+$/.test(quotaText) || !Number.isFinite(quota) || quota < 1 || quota > 100) {
+        toast.error("Quota mensuel invalide", {
+          description: "Entier entre 1 et 100 documents.",
+        });
+        return;
+      }
+      payload.subMonthlyQuota = Math.round(quota);
+
+      const currency = businessSettings.currency.trim().slice(0, 8);
+      if (currency === "") {
+        toast.error("Devise invalide", { description: "1 à 8 caractères (ex : XAF)." });
+        return;
+      }
+      payload.currency = currency;
+
+      setSettingsSaving(true);
+      const result = await zernioJson<WhatsAppSettingsResponse>(
+        "/api/whatsapp/settings",
+        "POST",
+        payload,
+        20_000,
+      );
+      if (result.ok) {
+        setBusinessSettings(settingsToForm(result.data.settings));
+        toast.success("Paramètres métier enregistrés", {
+          description: "Numéro du bot, prix et forfait mis à jour.",
+        });
+      } else {
+        toast.error("Enregistrement impossible", { description: result.error });
+      }
+      setSettingsSaving(false);
+    },
+    [businessSettings, settingsSaving],
+  );
 
   const handleRetry = useCallback(() => {
     void loadStatus();
@@ -1066,6 +1218,180 @@ export function ZernioSandboxPanel() {
                           Ajoutez DEEPSEEK_API_KEY (platform.deepseek.com) et GROQ_API_KEY
                           (console.groq.com) dans .env pour activer les fournisseurs externes.
                         </p>
+                      </section>
+                    </>
+                  ) : null}
+
+                  {/* ===== 3ter-bis. Paramètres métier (Task 44-a — absente = carte masquée) ===== */}
+                  {businessSettings ? (
+                    <>
+                      <Separator />
+                      <section
+                        aria-label="Paramètres métier du bot WhatsApp"
+                        className="flex flex-col gap-3"
+                      >
+                        <h4 className="text-xs font-semibold tracking-wider text-muted-foreground uppercase">
+                          ⚙️ Paramètres métier
+                        </h4>
+                        <form className="flex flex-col gap-3" onSubmit={handleSaveSettings}>
+                          {/* Numéro WhatsApp du bot */}
+                          <div className="flex flex-col gap-2 rounded-lg border border-border/70 bg-background/80 p-3">
+                            <Label htmlFor="wa-settings-bot-number" className="text-xs font-medium">
+                              Numéro WhatsApp du bot
+                            </Label>
+                            <Input
+                              id="wa-settings-bot-number"
+                              value={businessSettings.botNumber}
+                              onChange={(event) =>
+                                updateSettingsField("botNumber", event.target.value)
+                              }
+                              inputMode="tel"
+                              autoComplete="off"
+                              placeholder="12029087457"
+                              aria-describedby="wa-settings-bot-number-help"
+                              className="h-11 font-mono text-sm"
+                            />
+                            <p id="wa-settings-bot-number-help" className="text-xs text-muted-foreground">
+                              Utilisé dans le filigrane des aperçus PDF et les liens wa.me.
+                            </p>
+                          </div>
+
+                          {/* Prix & forfait — grille compacte responsive */}
+                          <div className="grid grid-cols-2 gap-2.5 rounded-lg border border-border/70 bg-background/80 p-3 sm:grid-cols-4">
+                            <div className="flex flex-col gap-1.5">
+                              <Label htmlFor="wa-settings-cv-price" className="text-xs text-muted-foreground">
+                                Prix CV
+                              </Label>
+                              <Input
+                                id="wa-settings-cv-price"
+                                value={businessSettings.cvPriceXaf}
+                                onChange={(event) =>
+                                  updateSettingsField("cvPriceXaf", event.target.value)
+                                }
+                                inputMode="numeric"
+                                autoComplete="off"
+                                aria-label="Prix du CV"
+                                className="h-11 text-sm"
+                              />
+                            </div>
+                            <div className="flex flex-col gap-1.5">
+                              <Label htmlFor="wa-settings-letter-price" className="text-xs text-muted-foreground">
+                                Prix lettre
+                              </Label>
+                              <Input
+                                id="wa-settings-letter-price"
+                                value={businessSettings.letterPriceXaf}
+                                onChange={(event) =>
+                                  updateSettingsField("letterPriceXaf", event.target.value)
+                                }
+                                inputMode="numeric"
+                                autoComplete="off"
+                                aria-label="Prix de la lettre de motivation"
+                                className="h-11 text-sm"
+                              />
+                            </div>
+                            <div className="flex flex-col gap-1.5">
+                              <Label htmlFor="wa-settings-demande-price" className="text-xs text-muted-foreground">
+                                Prix demande
+                              </Label>
+                              <Input
+                                id="wa-settings-demande-price"
+                                value={businessSettings.demandePriceXaf}
+                                onChange={(event) =>
+                                  updateSettingsField("demandePriceXaf", event.target.value)
+                                }
+                                inputMode="numeric"
+                                autoComplete="off"
+                                aria-label="Prix de la demande d'emploi"
+                                className="h-11 text-sm"
+                              />
+                            </div>
+                            <div className="flex flex-col gap-1.5">
+                              <Label htmlFor="wa-settings-pack-price" className="text-xs text-muted-foreground">
+                                Prix pack
+                              </Label>
+                              <Input
+                                id="wa-settings-pack-price"
+                                value={businessSettings.packPriceXaf}
+                                onChange={(event) =>
+                                  updateSettingsField("packPriceXaf", event.target.value)
+                                }
+                                inputMode="numeric"
+                                autoComplete="off"
+                                aria-label="Prix du pack CV et lettre"
+                                className="h-11 text-sm"
+                              />
+                            </div>
+                            <div className="flex flex-col gap-1.5">
+                              <Label htmlFor="wa-settings-sub-price" className="text-xs text-muted-foreground">
+                                Forfait mensuel
+                              </Label>
+                              <Input
+                                id="wa-settings-sub-price"
+                                value={businessSettings.subMonthlyPriceXaf}
+                                onChange={(event) =>
+                                  updateSettingsField("subMonthlyPriceXaf", event.target.value)
+                                }
+                                inputMode="numeric"
+                                autoComplete="off"
+                                aria-label="Prix du forfait mensuel"
+                                className="h-11 text-sm"
+                              />
+                            </div>
+                            <div className="flex flex-col gap-1.5">
+                              <Label htmlFor="wa-settings-sub-quota" className="text-xs text-muted-foreground">
+                                Quota / mois
+                              </Label>
+                              <Input
+                                id="wa-settings-sub-quota"
+                                value={businessSettings.subMonthlyQuota}
+                                onChange={(event) =>
+                                  updateSettingsField("subMonthlyQuota", event.target.value)
+                                }
+                                inputMode="numeric"
+                                autoComplete="off"
+                                aria-label="Nombre de documents du forfait mensuel"
+                                className="h-11 text-sm"
+                              />
+                            </div>
+                            <div className="flex flex-col gap-1.5">
+                              <Label htmlFor="wa-settings-currency" className="text-xs text-muted-foreground">
+                                Devise
+                              </Label>
+                              <Input
+                                id="wa-settings-currency"
+                                value={businessSettings.currency}
+                                onChange={(event) =>
+                                  updateSettingsField("currency", event.target.value)
+                                }
+                                autoComplete="off"
+                                maxLength={8}
+                                aria-label="Devise d'affichage des prix"
+                                className="h-11 text-sm"
+                              />
+                            </div>
+                          </div>
+
+                          {/* Enregistrement */}
+                          <div className="flex flex-col-reverse items-stretch justify-between gap-2.5 sm:flex-row sm:items-center">
+                            <p className="text-xs text-muted-foreground">
+                              Enregistrés en base — appliqués immédiatement aux parcours WhatsApp
+                              (accueil, offres, paiement, filigrane des aperçus).
+                            </p>
+                            <Button
+                              type="submit"
+                              disabled={settingsSaving}
+                              className="h-11 w-full cursor-pointer gap-2 px-4 sm:w-auto"
+                            >
+                              {settingsSaving ? (
+                                <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+                              ) : (
+                                <Save className="size-4" aria-hidden="true" />
+                              )}
+                              {settingsSaving ? "Enregistrement…" : "Enregistrer"}
+                            </Button>
+                          </div>
+                        </form>
                       </section>
                     </>
                   ) : null}
