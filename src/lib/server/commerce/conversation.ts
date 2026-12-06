@@ -3472,13 +3472,28 @@ export async function handleCommerceMessage(
         ],
       };
     }
-    console.error("[commerce/conversation] erreur :", error);
+    const errCode =
+      typeof error === "object" && error !== null && "code" in error
+        ? String((error as { code?: unknown }).code ?? "")
+        : "";
+    if (errCode === "P2021" || errCode === "P2022") {
+      console.error(
+        "[commerce/conversation] Schema PostgreSQL non synchronisé (exécutez `prisma db push`) :",
+        error,
+      );
+    } else {
+      console.error("[commerce/conversation] erreur :", error);
+    }
+    const hasStore = Boolean(comCtx.activeStoreId);
     return {
-      step: "com_home",
+      step: hasStore ? "com_home" : "welcome",
       commerceContext: comCtx,
       messages: [
         btns("Oups, une erreur technique est survenue. Réessayez ou revenez au menu.", [
-          { id: COM_BUTTONS.home, label: "🏪 Menu Commerce" },
+          ...(hasStore
+            ? [{ id: COM_BUTTONS.home, label: "🏪 Menu Commerce" }]
+            : [{ id: COM_BUTTONS.menuCommerce, label: "🔄 Réessayer" }]),
+          { id: "back_menu", label: "🏠 Menu principal" },
         ]),
       ],
     };
@@ -3486,9 +3501,14 @@ export async function handleCommerceMessage(
 }
 
 export async function isUserEnrolledInCommerce(userId: string): Promise<boolean> {
-  const [owned, member] = await Promise.all([
-    db.comStore.findFirst({ where: { ownerId: userId, isActive: true }, select: { id: true } }),
-    db.comStoreMember.findFirst({ where: { userId, isActive: true }, select: { id: true } }),
-  ]);
-  return Boolean(owned || member);
+  try {
+    const [owned, member] = await Promise.all([
+      db.comStore.findFirst({ where: { ownerId: userId, isActive: true }, select: { id: true } }),
+      db.comStoreMember.findFirst({ where: { userId, isActive: true }, select: { id: true } }),
+    ]);
+    return Boolean(owned || member);
+  } catch (error) {
+    console.error("[commerce/conversation] isUserEnrolledInCommerce erreur :", error);
+    return false;
+  }
 }

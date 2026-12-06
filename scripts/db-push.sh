@@ -25,15 +25,22 @@ if [ -f "$ENV_FILE" ]; then
   DB_URL="$(grep -E '^DATABASE_URL=' "$ENV_FILE" 2>/dev/null | head -n 1 | cut -d= -f2- | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
 fi
 DB_URL="${DB_URL:-${DATABASE_URL:-}}"
+DB_URL="${DB_URL#\"}"
+DB_URL="${DB_URL%\"}"
+DB_URL="${DB_URL#\'}"
+DB_URL="${DB_URL%\'}"
 
 case "$DB_URL" in
   postgresql://*|postgres://*)
-    echo "[db-push] base Postgres détectée — prisma db push…"
+    echo "[db-push] base Postgres détectée — prisma db push --skip-generate…"
     # Réinjecte explicitement l'URL lue : une DATABASE_URL périmée
     # héritée du shell (source .env antérieur) ne peut PAS saboter
     # le push — l'URL de .env fait toujours foi.
     export DATABASE_URL="$DB_URL"
-    exec bunx prisma db push --accept-data-loss
+    if [ -x "$PROJECT_DIR/node_modules/.bin/prisma" ]; then
+      exec "$PROJECT_DIR/node_modules/.bin/prisma" db push --skip-generate
+    fi
+    exec npx --no-install prisma db push --skip-generate
     ;;
   *)
     echo "[db-push] DATABASE_URL n'est pas Postgres (« ${DB_URL:0:12}… ») — purge plateforme ou dev local : SAUT (aucun push, base Neon persistante inchangée)."
