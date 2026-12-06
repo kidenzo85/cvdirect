@@ -4,8 +4,10 @@
 // ============================================================
 
 import { db } from "@/lib/server/db";
+import { journalOutgoing } from "@/lib/server/whatsapp/journal";
 import { canonWaPhoneDigits } from "@/lib/server/whatsapp/phones";
 import { generateReferralCode } from "@/lib/server/whatsapp/referrals";
+import { sendDirectWhatsAppText } from "@/lib/server/whatsapp/zernio";
 import { writeAuditLog } from "./audit";
 import { assertBusinessOwner, assertStoreAccess, CommerceError } from "./permissions";
 import { getEffectiveCommerceSubscription } from "./subscriptions";
@@ -141,7 +143,67 @@ export async function inviteEmployee(
     return upserted;
   });
 
-  return { member, store, user: targetUser };
+  const [business, ownerUser] = await Promise.all([
+    db.comBusiness.findUnique({ where: { id: input.businessId }, select: { name: true } }).catch(() => null),
+    db.wUser
+      .findUnique({
+        where: { id: ownerId },
+        select: { name: true, comProfile: { select: { displayName: true } } },
+      })
+      .catch(() => null),
+  ]);
+
+  const roleLabel = role === "manager" ? "Responsable" : "Vendeur";
+  const ownerName = ownerUser?.comProfile?.displayName || ownerUser?.name || "Votre responsable";
+  const businessName = business?.name || store.name;
+
+  const inviteText =
+    `👋 Bonjour *${displayName}* !\n\n` +
+    `*${ownerName}* vous a ajouté(e) comme *${roleLabel}* sur *${businessName}* — 📍 *${store.name}*.\n\n` +
+    `Vous pouvez dès maintenant enregistrer vos ventes par écrit ou vocal :\n` +
+    `• _« J'ai vendu 2 sacs de riz à 18 000 »_\n` +
+    `• Tapez *Menu* pour ouvrir votre espace.\n\n` +
+    `_🎙️ Vocal possible_`;
+
+  const sendRes = await sendDirectWhatsAppText(digits, inviteText).catch((err) => ({
+    sent: false,
+    configured: false,
+    conversationId: null,
+    reason: err instanceof Error ? err.message : String(err),
+    waMeLink: "",
+  }));
+
+  const dedupeKey = `emp_invite:${store.id}:${targetUser.id}:${Date.now()}`;
+  if (sendRes.sent) {
+    await journalOutgoing(targetUser.id, `com:${dedupeKey}`, [{ kind: "text", body: { text: inviteText } }]).catch(
+      () => undefined,
+    );
+  }
+  await db.comNotification
+    .create({
+      data: {
+        userId: targetUser.id,
+        businessId: input.businessId,
+        storeId: store.id,
+        type: "employee_invitation",
+        title: `Invitation ${businessName}`,
+        body: inviteText,
+        status: sendRes.sent ? "sent" : sendRes.configured ? "skipped_window" : "failed",
+        dedupeKey,
+        sentAt: sendRes.sent ? new Date() : null,
+      },
+    })
+    .catch(() => undefined);
+
+  return {
+    member,
+    store,
+    businessName,
+    user: targetUser,
+    whatsappInviteSent: sendRes.sent,
+    inviteWaLink: sendRes.waMeLink,
+    inviteFailureReason: sendRes.reason,
+  };
 }
 
 export async function setEmployeeActive(

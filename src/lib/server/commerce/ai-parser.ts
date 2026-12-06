@@ -244,6 +244,7 @@ export type ParsedCommerceIntent =
       exportKind: "sales" | "inventory" | "debtors" | "expenses" | "accounting" | "all";
     }
   | { intent: "cancel_last_sale"; confidence: number; source: "deterministic" | "ai" }
+  | { intent: "answer_pending"; confidence: number; source: "deterministic" | "ai" }
   | {
       intent: "batch_operations";
       confidence: number;
@@ -291,7 +292,10 @@ function parseSingleItemClause(clause: string): {
   unitPrice?: number;
 } | null {
   const flat = deaccentLower(clause)
-    .replace(/\b(?:j'ai vendu|jai vendu|vendu|vente de|le client a pris|j'ai achete|jai achete|achete|approvisionnement|stock recu)\b/g, " ")
+    .replace(
+      /\b(?:je viens de vendre|viens de vendre|vient de vendre|on vient de vendre|on a vendu|nous avons vendu|je vends|j'ai vendu|jai vendu|vendu|vente de|le client a pris|je viens d'acheter|viens d'acheter|je viens d achete|j'ai achete|jai achete|achete|approvisionnement|stock recu)\b/g,
+      " ",
+    )
     .replace(/\b(?:chacun|chaque|l'unite|la piece|le sac|le carton|la bouteille|fcfa|xaf|francs?|cfa|f)\b/g, " ")
     .replace(/\s+/g, " ")
     .trim();
@@ -648,6 +652,8 @@ export function tryDeterministicParse(rawText: string): ParsedCommerceIntent | n
   // ---- 8. Achat / approvisionnement ----
   if (
     flat.includes("achete") ||
+    flat.includes("viens d'acheter") ||
+    flat.includes("viens d acheter") ||
     flat.includes("approvisionnement") ||
     flat.includes("stock recu") ||
     flat.includes("commande fournisseur")
@@ -688,7 +694,10 @@ export function tryDeterministicParse(rawText: string): ParsedCommerceIntent | n
   // ---- 9. Vente (multi-produits, paiement partiel / mixte, crédit) ----
   if (
     flat.includes("vendu") ||
+    flat.includes("viens de vendre") ||
+    flat.includes("vient de vendre") ||
     flat.startsWith("vente de") ||
+    flat.startsWith("je vends ") ||
     flat.includes("client a pris")
   ) {
     // Paiement partiel explicite : "m'a donné 10 mille et doit encore 14 mille"
@@ -724,7 +733,10 @@ export function tryDeterministicParse(rawText: string): ParsedCommerceIntent | n
     }
 
     const itemClauses = mainPart
-      .replace(/^(?:j'ai vendu|jai vendu|vente de|le client a pris)\s+/i, "")
+      .replace(
+        /^(?:je viens de vendre|viens de vendre|vient de vendre|on vient de vendre|on a vendu|nous avons vendu|je vends|j'ai vendu|jai vendu|vente de|le client a pris)\s+/i,
+        "",
+      )
       .split(/\s+et\s+/i)
       .map((c) => c.trim())
       .filter(Boolean);
@@ -784,6 +796,7 @@ const aiIntentSchema = z.object({
     "export_pdf",
     "export_excel",
     "cancel_last_sale",
+    "answer_pending",
     "unknown",
   ]),
   confidence: z.number().min(0).max(1).default(0.7),
@@ -839,12 +852,22 @@ export async function interpretCommerceMessage(params: {
   products: Array<{ name: string; baseUnit: string; sellPrice: number }>;
   customers?: string[];
   suppliers?: string[];
+  pendingContext?: {
+    kind: string;
+    awaitingField?: string;
+    questionSummary?: string;
+  };
 }): Promise<ParsedCommerceIntent> {
   const config = await getCommerceAiConfig();
 
   if (config.enableDeterministicFastPath) {
     const fast = tryDeterministicParse(params.text);
-    if (fast) {
+    // Quand une question est en attente, on ne court-circuite DeepSeek que
+    // sur une nouvelle commande/action explicite à forte confiance (>= 0.88).
+    const allowFast =
+      fast !== null &&
+      (!params.pendingContext || (fast.confidence >= 0.88 && fast.intent !== "unknown"));
+    if (allowFast) {
       await db.comAiInteraction
         .create({
           data: {
@@ -874,16 +897,25 @@ export async function interpretCommerceMessage(params: {
     .map((p) => `${p.name} (${p.baseUnit}, ${p.sellPrice})`)
     .join(" ; ");
 
+  const pendingInstruction = params.pendingContext
+    ? [
+        `CONTEXTE CONVERSATIONNEL ACTIF : l'assistant attend actuellement la réponse à : "${params.pendingContext.questionSummary ?? params.pendingContext.kind}" (opération=${params.pendingContext.kind}, champ=${params.pendingContext.awaitingField ?? "libre"}).`,
+        "Analyse d'abord si le message de l'utilisateur répond à cette question en attente (ex: un nom de client/produit, un montant simple, oui/non, un moyen de paiement) -> dans ce cas retourne EXCLUSIVEMENT { \"intent\": \"answer_pending\", \"confidence\": 0.95 }.",
+        "Si au contraire l'utilisateur change d'avis, ignore la question ou formule une NOUVELLE demande/action commerciale (ex: nouvelle vente, dépense, achat, bilan, stock, dette, retrait, menu), extrais cette NOUVELLE intention complète en JSON.",
+      ].join("\n")
+    : "";
+
   const system = [
     "Tu es l'analyseur d'intentions commerciales d'un assistant WhatsApp pour commerçants africains (devise par défaut XAF / FCFA).",
     "Transforme le message naturel (français courant, abréviations, camerounismes ou anglais) en JSON STRICT sans aucun texte autour.",
     "Ne devine JAMAIS un chiffre incertain : si un montant ou une quantité semble ambiguë, mets uncertain_number: true et pose une clarification_prompt courte.",
     "N'exécute rien : structure uniquement l'intention.",
     `Rôle de l'utilisateur : ${params.role}. Boutique active : ${params.storeName ?? "Principale"}.`,
+    pendingInstruction,
     productSummary ? `Produits connus (nom, unité, prix vente) : ${productSummary}` : "",
     params.customers?.length ? `Clients connus : ${params.customers.slice(0, 20).join(", ")}` : "",
     params.suppliers?.length ? `Fournisseurs connus : ${params.suppliers.slice(0, 15).join(", ")}` : "",
-    "Intents autorisés : show_commerce_menu, switch_store, manage_subscription, create_sale, create_purchase, create_expense, owner_withdrawal, cash_in, debt_payment, supplier_payment, record_customer_debt, transfer_stock, query_stock, query_low_stock, query_cash, query_report, query_expenses, query_debtors, query_top_products, query_profitable_products, query_employee_perf, query_insights, query_forecast, export_pdf, export_excel, cancel_last_sale, unknown.",
+    `Intents autorisés : show_commerce_menu, switch_store, manage_subscription, create_sale, create_purchase, create_expense, owner_withdrawal, cash_in, debt_payment, supplier_payment, record_customer_debt, transfer_stock, query_stock, query_low_stock, query_cash, query_report, query_expenses, query_debtors, query_top_products, query_profitable_products, query_employee_perf, query_insights, query_forecast, export_pdf, export_excel, cancel_last_sale${params.pendingContext ? ", answer_pending" : ""}, unknown.`,
   ]
     .filter(Boolean)
     .join("\n");

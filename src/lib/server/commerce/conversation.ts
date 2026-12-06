@@ -167,8 +167,18 @@ export interface CommerceDispatchOutput {
   messages: WOutMessage[];
 }
 
+const COMMERCE_VOICE_HINT = "_🎙️ Vocal possible_";
+
+function withVoiceHint(text: string): string {
+  const trimmed = text.trimEnd();
+  if (!trimmed) return text;
+  if (/vocal|🎙️|🎤/i.test(trimmed)) return trimmed.slice(0, 3500);
+  const maxBody = 3500 - COMMERCE_VOICE_HINT.length - 2;
+  return `${trimmed.slice(0, maxBody)}\n${COMMERCE_VOICE_HINT}`;
+}
+
 function txt(text: string): WOutMessage {
-  return { kind: "text", text: text.slice(0, 3500) };
+  return { kind: "text", text: withVoiceHint(text) };
 }
 
 function btns(
@@ -177,7 +187,7 @@ function btns(
 ): WOutMessage {
   return {
     kind: "buttons",
-    text: text.slice(0, 3500),
+    text: withVoiceHint(text),
     buttons: buttons.slice(0, 3).map((b) => ({ id: b.id, label: b.label.slice(0, 20) })),
   };
 }
@@ -189,7 +199,7 @@ function listMsg(
 ): WOutMessage {
   return {
     kind: "list",
-    text: text.slice(0, 3500),
+    text: withVoiceHint(text),
     listTitle: listTitle.slice(0, 24),
     listOptions: options.slice(0, 10).map((o) => ({
       id: o.id,
@@ -966,19 +976,25 @@ async function handleOnboardingStep(
   }
 
   if (step === "com_onb_team") {
+    let inviteBanner = "";
     if (!isSkip(flat, action) && onb.businessId && onb.storeId) {
       const digitsMatch = text.match(/(\+?\d[\d\s-]{7,18}\d)/);
       if (digitsMatch) {
         const phone = canonWaPhoneDigits(digitsMatch[1]);
         const name = sanitizeText(text.replace(digitsMatch[1], ""), 60) || "Vendeur";
         if (phone.length >= 8) {
-          await inviteEmployee(userId, {
+          const inviteRes = await inviteEmployee(userId, {
             businessId: onb.businessId,
             storeId: onb.storeId,
             name,
             phone,
             role: "seller",
-          }).catch(() => undefined);
+          }).catch(() => null);
+          if (inviteRes) {
+            inviteBanner = inviteRes.whatsappInviteSent
+              ? `📩 *${inviteRes.member.displayName}* (${inviteRes.member.phone}) a bien reçu son invitation WhatsApp !\n\n`
+              : `👥 *${inviteRes.member.displayName}* (${inviteRes.member.phone}) a été ajouté(e). S'il/elle n'a pas encore écrit au bot (règle WhatsApp 24h), partagez-lui ce lien :\n${inviteRes.inviteWaLink}\n\n`;
+          }
         }
       }
     }
@@ -995,7 +1011,8 @@ async function handleOnboardingStep(
       commerceContext: comCtx,
       messages: [
         txt(
-          "🎉 *Votre espace commercial est prêt !*\n\n" +
+          `${inviteBanner}` +
+            "🎉 *Votre espace commercial est prêt !*\n\n" +
             "Vous pouvez me parler ou envoyer un vocal comme à un assistant :\n" +
             "• _« J'ai vendu 3 sacs de riz à 18 000 »_\n" +
             "• _« J'ai dépensé 3 000 pour le transport »_\n" +
@@ -1008,6 +1025,153 @@ async function handleOnboardingStep(
   }
 
   return { step: "com_home", commerceContext: comCtx, messages: [] };
+}
+
+function describePendingOp(op: PendingCommerceOp): string {
+  switch (op.kind) {
+    case "sale":
+      if (op.awaitingField === "unit_price") {
+        const idx = op.pendingItemIndex ?? 0;
+        return `prix de vente unitaire pour ${op.items[idx]?.productName ?? "l'article"}`;
+      }
+      if (op.awaitingField === "payment_method") return "moyen de paiement de la vente";
+      if (op.awaitingField === "customer_name") return "nom du client pour le crédit";
+      if (op.awaitingField === "confirm") return "confirmation Oui/Non de la vente";
+      return `complétion de vente (${op.awaitingField ?? "champ"})`;
+    case "purchase":
+      return `achat fournisseur (${op.awaitingField ?? "champ"})`;
+    case "expense":
+      return `dépense (${op.awaitingField ?? "montant/catégorie"})`;
+    case "owner_withdrawal":
+      return "montant du retrait personnel";
+    case "debt_payment":
+      return op.awaitingField === "customer_name"
+        ? "nom du client qui règle sa dette"
+        : op.awaitingField === "amount"
+          ? `montant payé par ${op.customerName ?? "le client"}`
+          : "confirmation du règlement de dette";
+    case "transfer":
+      return `transfert de stock (${op.awaitingField ?? "champ"})`;
+    case "adjust_stock":
+      return `ajustement d'inventaire (${op.awaitingField ?? "champ"})`;
+    case "add_product":
+      return `ajout d'un produit (${op.awaitingField ?? "champ"})`;
+    case "close_cash":
+      return "montant compté physiquement en caisse";
+    case "add_employee":
+      return `ajout d'employé (${op.awaitingField ?? "champ"})`;
+    case "add_store":
+      return `création d'une boutique (${op.awaitingField ?? "nom"})`;
+    default:
+      return `${op.kind}`;
+  }
+}
+
+function getPendingAwaitingField(op: PendingCommerceOp): string | undefined {
+  if ("awaitingField" in op && typeof op.awaitingField === "string") {
+    return op.awaitingField;
+  }
+  return undefined;
+}
+
+function isDirectConstrainedPendingAnswer(
+  op: PendingCommerceOp,
+  text: string,
+  flat: string,
+  action?: string,
+): boolean {
+  if (action) return true;
+  const field = getPendingAwaitingField(op);
+  if (field) {
+    if (
+      field === "unit_price" ||
+      field === "unit_cost" ||
+      field === "amount" ||
+      field === "physical_balance" ||
+      field === "quantity" ||
+      field === "cost_price" ||
+      field === "sell_price" ||
+      field === "initial_stock"
+    ) {
+      return parseFrenchNumber(text) !== null;
+    }
+    if (field === "phone") {
+      return canonWaPhoneDigits(text).length >= 8 && !/[a-z]{3,}/i.test(text);
+    }
+    if (field === "confirm") {
+      return isYes(flat, action) || isNo(flat, action) || flat === "modifier";
+    }
+    if (field === "edit_field") {
+      return ["1", "2", "3", "4"].includes(flat) || ["quantite", "prix", "remise", "client"].includes(flat);
+    }
+    if (field === "edit_value" && op.kind === "sale" && op.editField !== "customer_name") {
+      return parseFrenchNumber(text) !== null;
+    }
+    if (field === "payment_method") {
+      return (
+        parsePaymentMethodInput(flat, action) !== null ||
+        parseSplitPaymentText(text, 0) !== null
+      );
+    }
+    if (field === "role") {
+      return flat.includes("vendeur") || flat.includes("responsable") || flat.includes("manager");
+    }
+  }
+  return false;
+}
+
+async function trySwitchContextFromPending(
+  input: CommerceDispatchInput,
+  ctx: UserCommerceContext,
+  store: StoreMemberAccess,
+  comCtx: CommerceSessionContext,
+  op: PendingCommerceOp,
+): Promise<CommerceDispatchOutput | null> {
+  const flat = deaccentLower(input.text);
+  if (input.action || !input.text || input.text.trim().length < 3) return null;
+  if (isDirectConstrainedPendingAnswer(op, input.text, flat, input.action)) return null;
+
+  const [products, customers, suppliers] = await Promise.all([
+    db.comProduct.findMany({
+      where: { storeId: store.storeId, isArchived: false },
+      select: { name: true, baseUnit: true, sellPrice: true },
+      take: 60,
+    }),
+    db.comCustomer.findMany({
+      where: { storeId: store.storeId },
+      select: { name: true },
+      take: 25,
+    }),
+    db.comSupplier.findMany({
+      where: { storeId: store.storeId },
+      select: { name: true },
+      take: 20,
+    }),
+  ]);
+
+  const parsed = await interpretCommerceMessage({
+    userId: input.userId,
+    businessId: store.businessId,
+    storeId: store.storeId,
+    storeName: store.storeName,
+    role: store.role,
+    text: input.text,
+    products,
+    customers: customers.map((c) => c.name),
+    suppliers: suppliers.map((s) => s.name),
+    pendingContext: {
+      kind: op.kind,
+      awaitingField: getPendingAwaitingField(op),
+      questionSummary: describePendingOp(op),
+    },
+  });
+
+  if (parsed.intent === "unknown" || parsed.intent === "answer_pending" || parsed.confidence < 0.65) {
+    return null;
+  }
+
+  comCtx.pendingOp = undefined;
+  return await executeParsedIntent(parsed, input, ctx, store, comCtx);
 }
 
 async function handlePendingOp(
@@ -1031,6 +1195,14 @@ async function handlePendingOp(
       commerceContext: comCtx,
       messages: [txt("Opération annulée."), ...formatCommerceMenu(ctx)],
     };
+  }
+
+  // Compréhension du contexte (DeepSeek + règles) : si l'utilisateur change
+  // d'action en pleine question (ex : passe d'une dette à une nouvelle vente),
+  // on bascule proprement vers sa nouvelle demande.
+  const switched = await trySwitchContextFromPending(input, ctx, store, comCtx, op);
+  if (switched) {
+    return switched;
   }
 
   // ---- VENTE EN COURS ----
@@ -1679,6 +1851,27 @@ async function handlePendingOp(
   // ---- AJOUT EMPLOYÉ ----
   if (op.kind === "add_employee") {
     if (op.awaitingField === "name") {
+      const digitsMatch = text.match(/(\+?\d[\d\s-]{7,18}\d)/);
+      if (digitsMatch) {
+        const inlinePhone = canonWaPhoneDigits(digitsMatch[1]);
+        const inlineName = sanitizeText(text.replace(digitsMatch[1], ""), 80);
+        if (inlinePhone.length >= 8 && inlineName.length >= 2) {
+          op.name = inlineName;
+          op.phone = inlinePhone;
+          op.awaitingField = "role";
+          comCtx.pendingOp = op;
+          return {
+            step: "com_pending",
+            commerceContext: comCtx,
+            messages: [
+              btns(`Quel rôle attribuer à *${op.name}* (${op.phone}) ?`, [
+                { id: "com_role_seller", label: "🛒 Vendeur" },
+                { id: "com_role_manager", label: "🔑 Responsable" },
+              ]),
+            ],
+          };
+        }
+      }
       op.name = sanitizeText(text, 80);
       op.awaitingField = "phone";
       comCtx.pendingOp = op;
@@ -1724,12 +1917,17 @@ async function handlePendingOp(
         role,
       });
       comCtx.pendingOp = undefined;
+      const inviteNotice = res.whatsappInviteSent
+        ? `📩 Une invitation WhatsApp vient d'être envoyée au *${res.member.phone}*.`
+        : `ℹ️ *${res.member.displayName}* n'a pas encore écrit à ce bot (fenêtre WhatsApp 24h) : partagez-lui ce lien pour activer son accès :\n${res.inviteWaLink}`;
       return {
         step: "com_home",
         commerceContext: comCtx,
         messages: [
           btns(
-            `✅ *${res.member.displayName}* a été ajouté(e) sur *${res.store.name}* comme *${role === "manager" ? "Responsable" : "Vendeur"}*.\nIl/elle peut dès maintenant envoyer ses ventes sur ce WhatsApp !`,
+            `✅ *${res.member.displayName}* a été ajouté(e) sur *${res.store.name}* comme *${role === "manager" ? "Responsable" : "Vendeur"}*.\n` +
+              `${inviteNotice}\n` +
+              `Il/elle peut dès maintenant envoyer ses ventes par écrit ou vocal ici !`,
             [{ id: COM_BUTTONS.home, label: "🏪 Menu Commerce" }],
           ),
         ],
@@ -3048,8 +3246,29 @@ export async function handleCommerceMessage(
     }
 
     // 6. Opération en attente de complétion / confirmation
+    const PENDING_ACTION_IDS = new Set<string>([
+      COM_BUTTONS.confirm,
+      COM_BUTTONS.edit,
+      COM_BUTTONS.cancel,
+      COM_BUTTONS.skip,
+      COM_BUTTONS.yes,
+      COM_BUTTONS.no,
+      COM_BUTTONS.payCash,
+      COM_BUTTONS.payMomo,
+      COM_BUTTONS.payCredit,
+      COM_BUTTONS.payBank,
+      COM_BUTTONS.catChat,
+      COM_BUTTONS.catImport,
+      COM_BUTTONS.catVoice,
+      "com_role_seller",
+      "com_role_manager",
+    ]);
     if (input.step === "com_pending" && comCtx.pendingOp) {
-      return await handlePendingOp(input, ctx, store, comCtx);
+      if (!action || PENDING_ACTION_IDS.has(action)) {
+        return await handlePendingOp(input, ctx, store, comCtx);
+      }
+      // L'utilisateur a cliqué un autre bouton de menu -> on bascule proprement
+      comCtx.pendingOp = undefined;
     }
 
     // 7. Actions des boutons et listes du menu commercial

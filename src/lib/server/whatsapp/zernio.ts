@@ -674,6 +674,68 @@ export async function sendToWhatsApp(phone: string, messages: readonly WOutMessa
   return attempted;
 }
 
+export function getBotWhatsAppShareLink(prefillText = "Bonjour"): string {
+  return waMeDeepLink(prefillText);
+}
+
+export async function sendDirectWhatsAppText(
+  phone: string,
+  text: string,
+): Promise<{
+  sent: boolean;
+  configured: boolean;
+  conversationId: string | null;
+  reason?: string;
+  waMeLink: string;
+}> {
+  const waMeLink = waMeDeepLink("Bonjour");
+  const normalized = digitsOnly(phone);
+  if (normalized === "" || text.trim() === "") {
+    return { sent: false, configured: isSendConfigured(), conversationId: null, reason: "Numéro ou message vide", waMeLink };
+  }
+
+  if (!isSendConfigured()) {
+    console.info("[whatsapp/zernio] envoi direct non configuré (ZERNIO_API_KEY/BASE absent) — invitation non envoyée.");
+    return { sent: false, configured: false, conversationId: null, reason: "Zernio non configuré", waMeLink };
+  }
+
+  const { accountId } = await resolveAccountId();
+  if (accountId === null) {
+    return { sent: false, configured: false, conversationId: null, reason: "Compte Zernio introuvable", waMeLink };
+  }
+
+  const existingConversationId = await loadConversation(normalized);
+  if (existingConversationId !== null) {
+    const result = await postConversationMessage(
+      existingConversationId,
+      { accountId, message: text.slice(0, MAX_TEXT) },
+      normalized,
+    );
+    if (result.ok) {
+      return { sent: true, configured: true, conversationId: existingConversationId, waMeLink };
+    }
+    return {
+      sent: false,
+      configured: true,
+      conversationId: existingConversationId,
+      reason: zernioError(result),
+      waMeLink,
+    };
+  }
+
+  const createdId = await sendConversationCreatingText(accountId, normalized, text);
+  if (createdId !== null) {
+    return { sent: true, configured: true, conversationId: createdId, waMeLink };
+  }
+  return {
+    sent: false,
+    configured: true,
+    conversationId: null,
+    reason: "Le contact n'a pas encore ouvert de conversation WhatsApp avec ce numéro (fenêtre 24h Meta).",
+    waMeLink,
+  };
+}
+
 /** Envoie UN message sortant ; retourne l'id de conversation à jour. */
 async function sendOneMessage(
   accountId: string,

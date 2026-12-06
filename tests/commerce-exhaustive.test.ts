@@ -873,4 +873,89 @@ describe("Service 2 — Exhaustive Commerce, UX, RBAC, Subscriptions & Accountin
       await db.wUser.deleteMany({ where: { whatsappNumber: { in: [phoneTrunc, phoneNum, phoneShort] } } }).catch(() => {});
     }
   });
+
+  it("Scenario 19: Mid-flow context switch (debt_payment -> 'je viens de vendre ...'), voice hint & employee WhatsApp invite", async () => {
+    const invitedPhone = `23767586${String(RUN_TAG).slice(-4).padStart(4, "0")}`;
+    try {
+      // 1) Start "Encaisser dette" -> bot asks "Quel client vous a réglé tout ou partie de sa dette ?"
+      const askDebt = await processIncomingMessage(
+        PHONE_OWNER_A,
+        { kind: "button", buttonId: "com_debt_pay", text: "💵 Encaisser dette" },
+        `s19-debt-ask-${RUN_TAG}`,
+      );
+      assert.match(askDebt[0]?.text ?? "", /Quel client/i);
+      // Every Commerce prompt mentions voice concisely
+      assert.match(askDebt[0]?.text ?? "", /vocal/i);
+
+      // 2) User abruptly jumps to a brand new sale instead of answering a customer name
+      const jumpSale = await processIncomingMessage(
+        PHONE_OWNER_A,
+        { kind: "text", text: "je viens de vendre un appareil de mesure du taux sanguin" },
+        `s19-jump-sale-${RUN_TAG}`,
+      );
+      const jumpText = jumpSale.map((m) => m.text ?? "").join("\n");
+      assert.match(jumpText, /appareil de mesure du taux sanguin/i);
+      assert.match(jumpText, /prix/i);
+      assert.doesNotMatch(jumpText, /Combien je viens de vendre/i);
+      assert.match(jumpText, /vocal/i);
+
+      // Finish the jumped sale cleanly (7500 -> Espèces -> Confirmer)
+      const askMethod = await processIncomingMessage(
+        PHONE_OWNER_A,
+        { kind: "text", text: "7500" },
+        `s19-sale-price-${RUN_TAG}`,
+      );
+      assert.match(askMethod[0]?.text ?? "", /payé|règlement|Espèces/i);
+      assert.match(askMethod[0]?.text ?? "", /vocal/i);
+
+      const askConfirm = await processIncomingMessage(
+        PHONE_OWNER_A,
+        { kind: "button", buttonId: "com_pay_cash", text: "Espèces" },
+        `s19-sale-pay-${RUN_TAG}`,
+      );
+      assert.match(askConfirm[0]?.text ?? "", /Récapitulatif de la vente/i);
+      assert.match(askConfirm[0]?.text ?? "", /7[\s\u00a0\u202f]?500/);
+
+      const doneSale = await processIncomingMessage(
+        PHONE_OWNER_A,
+        { kind: "button", buttonId: "com_confirm", text: "Confirmer" },
+        `s19-sale-conf-${RUN_TAG}`,
+      );
+      assert.match(doneSale[0]?.text ?? "", /Vente enregistrée/i);
+
+      // 3) Invite seller inline ("fabrice <phone>") and verify invitation notice + ComNotification
+      const startInvite = await processIncomingMessage(
+        PHONE_OWNER_A,
+        { kind: "button", buttonId: "com_add_employee", text: "➕ Ajouter vendeur" },
+        `s19-emp-start-${RUN_TAG}`,
+      );
+      assert.match(startInvite[0]?.text ?? "", /nom/i);
+
+      const inlineNamePhone = await processIncomingMessage(
+        PHONE_OWNER_A,
+        { kind: "text", text: `fabrice ${invitedPhone}` },
+        `s19-emp-inline-${RUN_TAG}`,
+      );
+      assert.match(inlineNamePhone[0]?.text ?? "", /rôle.*fabrice/i);
+
+      const inviteConfirmed = await processIncomingMessage(
+        PHONE_OWNER_A,
+        { kind: "button", buttonId: "com_role_seller", text: "🛒 Vendeur" },
+        `s19-emp-role-${RUN_TAG}`,
+      );
+      const confMsg = inviteConfirmed[0]?.text ?? "";
+      assert.match(confMsg, /fabrice/i);
+      // Either direct invite sent OR explicit wa.me activation link notice is given to owner
+      assert.ok(/invitation WhatsApp|wa\.me\//i.test(confMsg), `Missing invite notice in: ${confMsg}`);
+
+      const invitedUser = await db.wUser.findUnique({ where: { whatsappNumber: invitedPhone } });
+      assert.ok(invitedUser);
+      const inviteNotif = await db.comNotification.findFirst({
+        where: { userId: invitedUser.id, type: "employee_invitation" },
+      });
+      assert.ok(inviteNotif, "Expected employee_invitation notification record for invited seller");
+    } finally {
+      await db.wUser.deleteMany({ where: { whatsappNumber: invitedPhone } }).catch(() => {});
+    }
+  });
 });
