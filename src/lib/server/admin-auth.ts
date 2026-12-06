@@ -116,6 +116,13 @@ export function verifyCronSecret(req: Request): boolean {
   if (auth.toLowerCase().startsWith("bearer ")) {
     return safeEqualString(auth.slice(7).trim(), cronSecret);
   }
+  try {
+    const url = new URL(req.url);
+    const querySecret = (url.searchParams.get("secret") ?? url.searchParams.get("token") ?? "").trim();
+    if (querySecret !== "" && safeEqualString(querySecret, cronSecret)) return true;
+  } catch {
+    // Ignore malformed URL
+  }
   return false;
 }
 

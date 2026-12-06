@@ -10,6 +10,7 @@ import { GET as adminPlansGet } from "@/app/api/admin/plans/route";
 import { GET as adminPromosGet } from "@/app/api/admin/promotions/route";
 import { GET as adminUsersGet, PATCH as adminUsersPatch } from "@/app/api/admin/users/route";
 import { GET as exportDownloadGet } from "@/app/api/commerce/exports/[token]/route";
+import { GET as cronJobsGet, HEAD as cronJobsHead } from "@/app/api/commerce/jobs/run/route";
 import { POST as paymentsWebhookPost } from "@/app/api/payments/webhook/route";
 import {
   getBalanceSheet,
@@ -703,6 +704,26 @@ describe("Service 2 — Exhaustive Commerce, UX, RBAC, Subscriptions & Accountin
 
     const jobResult = await runPendingScheduledJobs({ seedDefaultBatch: true });
     assert.ok(Array.isArray(jobResult));
+
+    const cronSecret = process.env.CRON_SECRET || "dev-cron-secret-32-chars-minimum";
+    if (process.env.CRON_SECRET) {
+      const badCron = await cronJobsGet(new Request("http://localhost/api/commerce/jobs/run?secret=wrong"));
+      assert.equal(badCron.status, 401);
+    }
+    const cronBearer = await cronJobsGet(
+      new Request("http://localhost/api/commerce/jobs/run?type=subscription_sweep", {
+        headers: { Authorization: `Bearer ${cronSecret}` },
+      }),
+    );
+    assert.equal(cronBearer.status, 200);
+    const cronJson = (await cronBearer.json()) as { provider?: string; summary?: { total: number } };
+    assert.equal(cronJson.provider, "cron-job.org");
+    assert.ok(typeof cronJson.summary?.total === "number");
+
+    const cronPing = await cronJobsHead(
+      new Request(`http://localhost/api/commerce/jobs/run?secret=${encodeURIComponent(cronSecret)}`),
+    );
+    assert.equal(cronPing.status, 200);
   });
 
   it("Scenario 17: Platform Admin APIs + Service 1 CV regression test", async () => {

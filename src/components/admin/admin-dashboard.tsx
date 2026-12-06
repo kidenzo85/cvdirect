@@ -7,6 +7,8 @@ import {
   ArrowLeft,
   Bot,
   CheckCircle2,
+  Clock,
+  Copy,
   CreditCard,
   FileText,
   KeyRound,
@@ -497,17 +499,17 @@ export function AdminDashboard() {
 
   const handleRunJobs = async () => {
     try {
-      const res = await fetchJson<{ result: { ran: number; completed: number; failed: number } }>(
-        "/api/admin/jobs",
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "run_now" }),
-        },
-      );
-      toast.success(
-        `Tâches exécutées : ${res.result.completed} réussie(s), ${res.result.failed} échec(s)`,
-      );
+      const res = await fetchJson<{
+        result: Array<{ status: string }>;
+      }>("/api/admin/jobs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "run_now" }),
+      });
+      const list = Array.isArray(res.result) ? res.result : [];
+      const completed = list.filter((r) => r.status === "completed").length;
+      const failed = list.filter((r) => r.status === "failed").length;
+      toast.success(`Tâches exécutées : ${completed} réussie(s), ${failed} échec(s)`);
       await loadAll();
     } catch (err) {
       toast.error("Exécution impossible", { description: err instanceof Error ? err.message : "" });
@@ -1396,6 +1398,50 @@ export function AdminDashboard() {
 
           {/* TAB 6: TÂCHES & ALERTES */}
           <TabsContent value="jobs" className="space-y-6">
+            <Card className="border-emerald-600/30 bg-emerald-600/[0.04]">
+              <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <CardTitle className="flex items-center gap-2 text-base">
+                    <Clock className="size-4 text-emerald-600" />
+                    Intégration planificateur externe : cron-job.org
+                  </CardTitle>
+                  <CardDescription>
+                    Compatible Vercel Hobby (sans limite de fréquence Vercel Cron). Configurez un job
+                    horaire ou toutes les 30 min sur cron-job.org.
+                  </CardDescription>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    const url = `${window.location.origin}/api/commerce/jobs/run`;
+                    void navigator.clipboard?.writeText(url);
+                    toast.success("URL cron-job.org copiée");
+                  }}
+                >
+                  <Copy className="mr-1.5 size-3.5" />
+                  Copier l&apos;URL
+                </Button>
+              </CardHeader>
+              <CardContent className="grid gap-3 text-xs sm:grid-cols-3">
+                <div className="rounded-lg border bg-background p-3">
+                  <div className="font-semibold text-muted-foreground">Endpoint &amp; Méthode</div>
+                  <div className="mt-1 font-mono break-all">/api/commerce/jobs/run (GET ou POST)</div>
+                </div>
+                <div className="rounded-lg border bg-background p-3">
+                  <div className="font-semibold text-muted-foreground">Fréquence recommandée</div>
+                  <div className="mt-1 font-mono">0 * * * * (toutes les heures)</div>
+                </div>
+                <div className="rounded-lg border bg-background p-3">
+                  <div className="font-semibold text-muted-foreground">En-tête d&apos;authentification</div>
+                  <div className="mt-1 font-mono break-all">
+                    Authorization: Bearer &lt;CRON_SECRET&gt;
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+
             <Card>
               <CardHeader className="flex flex-row items-center justify-between">
                 <div>
