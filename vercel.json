@@ -1,0 +1,8 @@
+{
+  "crons": [
+    {
+      "path": "/api/commerce/jobs/run",
+      "schedule": "0 * * * *"
+    }
+  ]
+}

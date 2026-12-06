@@ -60,6 +60,7 @@ export interface BotBubbleData {
   documentFilename?: string;
   documentCaption?: string;
   documentChars?: number;
+  documentUrl?: string;
   paymentUrl?: string;
   paymentLabel?: string;
   paymentAmount?: number;
@@ -116,20 +117,24 @@ const BUBBLE_ACTION_BUTTON =
 // Petits blocs internes
 // ------------------------------------------------------------
 
-/** Carte fichier PDF (aperçu dans le transcript — le PDF n'y transite jamais). */
+/** Carte fichier PDF/Excel (aperçu dans le transcript — le binaire n'y transite jamais). */
 function DocumentCard({
   filename,
   caption,
   chars,
   tx,
+  documentUrl,
   onDownload,
 }: {
   filename: string;
   caption?: string;
   chars?: number;
   tx?: string;
+  documentUrl?: string;
   onDownload: ChatMessageProps["onDownloadDocument"];
 }) {
+  const isExcel = filename.toLowerCase().endsWith(".xlsx");
+  const downloadTarget = documentUrl || tx;
   return (
     <div className="flex min-w-0 flex-col gap-2 rounded-xl border border-black/10 bg-black/[0.03] p-3 dark:border-white/10 dark:bg-white/[0.06]">
       <div className="flex min-w-0 items-center gap-3">
@@ -140,7 +145,9 @@ function DocumentCard({
           <span className="block max-w-[160px] truncate text-sm font-medium sm:max-w-[260px]" title={filename}>
             {filename || "Document.pdf"}
           </span>
-          <span className="text-xs opacity-70">PDF · {formatDocumentChars(chars)}</span>
+          <span className="text-xs opacity-70">
+            {isExcel ? "Excel (.xlsx)" : "PDF"} · {formatDocumentChars(chars)}
+          </span>
         </span>
       </div>
       {caption ? (
@@ -150,14 +157,14 @@ function DocumentCard({
         type="button"
         variant="outline"
         className={cn(BUBBLE_ACTION_BUTTON, "justify-center font-medium")}
-        disabled={!tx}
-        onClick={() => tx && onDownload(tx, filename)}
-        aria-label={tx ? `Télécharger le PDF ${filename || "document"}` : "PDF pas encore disponible"}
+        disabled={!downloadTarget}
+        onClick={() => downloadTarget && onDownload(downloadTarget, filename)}
+        aria-label={downloadTarget ? `Télécharger ${filename || "document"}` : "Document pas encore disponible"}
       >
         <Download aria-hidden="true" />
-        Télécharger le PDF
+        {isExcel ? "Télécharger Excel (.xlsx)" : "Télécharger le PDF"}
       </Button>
-      {!tx ? (
+      {!downloadTarget ? (
         <p className="text-xs opacity-60">Disponible après confirmation du paiement.</p>
       ) : null}
     </div>
@@ -547,6 +554,7 @@ function BotBubble({
           caption={data.documentCaption}
           chars={data.documentChars}
           tx={documentTx}
+          documentUrl={data.documentUrl}
           onDownload={callbacks.onDownloadDocument}
         />
       ) : null}

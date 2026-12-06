@@ -228,6 +228,7 @@ export interface WhatsAppOutMessage {
   documentBase64?: string;
   documentFilename?: string;
   documentCaption?: string;
+  documentUrl?: string;
   /** Lien de paiement My-CoolPay (kind "payment") */
   paymentUrl?: string;
   paymentLabel?: string;
@@ -256,6 +257,7 @@ export interface WhatsAppJournalBody {
   documentFilename?: string;
   documentCaption?: string;
   documentChars?: number;
+  documentUrl?: string;
   /** Vocal entrant : mime + taille (base64 jamais journalisé). */
   audioMime?: string;
   audioChars?: number;

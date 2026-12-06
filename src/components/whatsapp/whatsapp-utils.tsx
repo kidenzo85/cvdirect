@@ -38,11 +38,13 @@ export function formatDocumentChars(chars: number | undefined): string {
   return `${Math.max(1, Math.round(bytes / 1024))}\u00A0Ko`;
 }
 
-/** Extrait l'UUID de transaction d'une URL My-CoolPay (`?tx=`). */
+/** Extrait l'identifiant de transaction d'une URL My-CoolPay ou PayPal (`?tx=` / `?orderId=`). */
 export function extractTxFromPaymentUrl(url: string | undefined): string | null {
   if (!url) return null;
-  const match = url.match(/[?&]tx=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i);
-  return match ? match[1].toLowerCase() : null;
+  const uuidMatch = url.match(/[?&]tx=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i);
+  if (uuidMatch) return uuidMatch[1].toLowerCase();
+  const genericMatch = url.match(/[?&](?:tx|orderId)=([A-Za-z0-9_-]{6,64})/);
+  return genericMatch ? genericMatch[1] : null;
 }
 
 /** Extrait un token dashboard (hex32) d'un texte du bot, s'il s'y trouve. */

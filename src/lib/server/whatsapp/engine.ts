@@ -31,7 +31,15 @@ import {
   type ExtractedCv,
   type LetterTone,
 } from "./ai";
-import { relayTranscribe } from "@/lib/server/ai-relay";
+import { relayTranscribeWithMeta } from "@/lib/server/ai-relay";
+import {
+  COM_BUTTONS,
+  handleCommerceMessage,
+  isUserEnrolledInCommerce,
+} from "@/lib/server/commerce/conversation";
+import { CommerceError, resolveUserCommerceContext } from "@/lib/server/commerce/permissions";
+import { assertCommerceEntitlement } from "@/lib/server/commerce/subscriptions";
+import type { CommerceSessionContext } from "@/lib/server/commerce/types";
 import { extractPdfText, renderFirstPagePng } from "./pdf";
 import { applyPreviewWatermark } from "./pdf/watermark";
 import {
@@ -82,6 +90,9 @@ export const BUTTONS = {
   // la lettre est rédigée gratuitement après le CV — voir fulfillments).
   menuPack: "menu_pack",
   menuAffiliation: "menu_affiliation",
+  menuCommerce: COM_BUTTONS.menuCommerce,
+  menuSubscription: COM_BUTTONS.menuSubscription,
+  menuHelp: COM_BUTTONS.menuHelp,
   backMenu: "back_menu",
   // Historique (3 templates d'origine) — conservés pour les vieux transcripts.
   templateSobre: "template_sobre",
@@ -460,6 +471,7 @@ interface EngineContext {
     tone?: DemandeTone;
     draft?: DemandeDraft;
   };
+  commerce?: CommerceSessionContext;
 }
 
 function readString(value: unknown): string | undefined {
@@ -619,6 +631,10 @@ export function readContext(raw: Prisma.JsonValue): EngineContext {
     };
   }
 
+  if (value.commerce !== null && typeof value.commerce === "object" && !Array.isArray(value.commerce)) {
+    context.commerce = value.commerce as CommerceSessionContext;
+  }
+
   return context;
 }
 
@@ -656,7 +672,18 @@ function capContext(context: EngineContext): EngineContext {
     if (JSON.stringify(context).length <= CONTEXT_MAX_CHARS) return context;
   }
   // Repli ultime : on ne garde que l'essentiel.
-  return { docType: context.docType, template: context.template, lastDocId: context.lastDocId, upsellShown: context.upsellShown };
+  return {
+    docType: context.docType,
+    template: context.template,
+    lastDocId: context.lastDocId,
+    upsellShown: context.upsellShown,
+    commerce: context.commerce
+      ? {
+          activeBusinessId: context.commerce.activeBusinessId,
+          activeStoreId: context.commerce.activeStoreId,
+        }
+      : undefined,
+  };
 }
 
 // ------------------------------------------------------------
@@ -672,20 +699,13 @@ function buttonsMessage(text: string, buttons: ReadonlyArray<{ id: string; label
 }
 
 async function welcomeMessages(settings: WhatsAppSettings, lang: BotLang): Promise<WOutMessage[]> {
-  // Retour utilisateur (Task 44) : menu HYPER SIMPLE — exactement 4
-  // choix (CV, Lettre, CV + Lettre, Affiliation), aucun prix, aucune
-  // offre : les tarifs vivent APRÈS l'approbation de l'aperçu final.
-  // Les 4 options partent en quick replies tappables (Zernio en
-  // accepte jusqu'à 13) + texte numéroté lisible.
-  // Task 39 : la demande d'emploi reste SUSPENDUE (tri propriétaire).
+  // Suite unifiée CVDirect : Service 1 (CV, Lettre, CV + Lettre, Affiliation)
+  // + Service 2 (Gérer mon commerce, Mon abonnement, Aide et assistance).
   void settings;
   const counts = await templateCounts();
   return [
     {
       kind: "list",
-      // Task 34-c1 : texte ultra-court, SANS paramètre de prix (les prix
-      // vivent dans les descriptions d'options — welcome.text n'interpole
-      // plus aucun {{}}).
       text: t(lang, "welcome.text"),
       listTitle: t(lang, "welcome.listTitle"),
       listOptions: [
@@ -693,6 +713,11 @@ async function welcomeMessages(settings: WhatsAppSettings, lang: BotLang): Promi
           id: BUTTONS.menuCv,
           label: t(lang, "welcome.opt.cv"),
           description: t(lang, "welcome.opt.cv.desc", { count: counts.cv.active }),
+        },
+        {
+          id: BUTTONS.menuCommerce,
+          label: t(lang, "welcome.opt.commerce"),
+          description: t(lang, "welcome.opt.commerce.desc"),
         },
         {
           id: BUTTONS.menuLetter,
@@ -705,9 +730,19 @@ async function welcomeMessages(settings: WhatsAppSettings, lang: BotLang): Promi
           description: t(lang, "welcome.opt.pack.desc"),
         },
         {
+          id: BUTTONS.menuSubscription,
+          label: t(lang, "welcome.opt.subscription"),
+          description: t(lang, "welcome.opt.subscription.desc"),
+        },
+        {
           id: BUTTONS.menuAffiliation,
           label: t(lang, "welcome.opt.affiliation"),
           description: t(lang, "welcome.opt.affiliation.desc"),
+        },
+        {
+          id: BUTTONS.menuHelp,
+          label: t(lang, "welcome.opt.help"),
+          description: t(lang, "welcome.opt.help.desc"),
         },
       ],
       buttons: [{ id: BUTTONS.backMenu, label: t(lang, "common.btn.menu") }],
@@ -998,6 +1033,9 @@ const BUTTON_LABELS_BY_ID: ReadonlyArray<{ id: string; keys: readonly BotMessage
   { id: BUTTONS.menuPack, keys: ["welcome.opt.pack"] },
   { id: BUTTONS.menuAffiliation, keys: ["welcome.opt.affiliation", "deliver.btn.affiliation"] },
   { id: BUTTONS.menuOffers, keys: ["welcome.opt.offers"] },
+  { id: BUTTONS.menuCommerce, keys: ["welcome.opt.commerce"] },
+  { id: BUTTONS.menuSubscription, keys: ["welcome.opt.subscription"] },
+  { id: BUTTONS.menuHelp, keys: ["welcome.opt.help"] },
   { id: BUTTONS.backMenu, keys: ["common.btn.menu"] },
   { id: BUTTONS.skipStep, keys: ["common.btn.skip"] },
   { id: BUTTONS.modeFill, keys: ["cvMode.btn.fill"] },
@@ -2510,6 +2548,51 @@ interface DispatchResult {
   deleteUser?: boolean;
 }
 
+function looksLikeCommerceMessage(flat: string): boolean {
+  if (
+    /\b(cv|curriculum|lettre|motivation|candidature|pack|affili\w*|parrain\w*|referral)\b/.test(
+      flat,
+    )
+  ) {
+    return false;
+  }
+  return /\b(vendu|vente|ventes|depens\w*|achete\w*|achat|achats|stock|stocks|caisse|bilan|benefice\w*|marge|dette\w*|creance\w*|fournisseur\w*|boutique\w*|commerce|inventaire|encaisse\w*|retrait|rapport\w*|comptabilite|export\w*|transfert\w*|transfere\w*|vendeur\w*|employe\w*|tresorerie)\b/.test(
+    flat,
+  );
+}
+
+async function runCommerceDispatch(
+  input: DispatchInput,
+  stepOverride?: string,
+  actionOverride?: string,
+): Promise<DispatchResult> {
+  const { user, context, message, lang } = input;
+  const effectiveAction =
+    actionOverride !== undefined
+      ? actionOverride
+      : message.buttonId ?? message.listId ?? actionOf(message, lang);
+  const out = await handleCommerceMessage({
+    userId: user.id,
+    userName: user.name || "",
+    whatsappNumber: user.whatsappNumber,
+    step: stepOverride ?? input.step,
+    text: (message.text ?? "").trim(),
+    action: effectiveAction,
+    messageKind: message.kind,
+    imageBase64: message.imageBase64,
+    imageMime: message.imageMime,
+    documentBase64: message.documentBase64,
+    documentFilename: message.documentFilename,
+    commerceContext: context.commerce ?? {},
+    lang,
+  });
+  return {
+    step: out.step,
+    context: { ...context, commerce: out.commerceContext },
+    messages: out.messages,
+  };
+}
+
 async function dispatch(input: DispatchInput): Promise<DispatchResult> {
   const { user, context, message, settings } = input;
   const lang = input.lang;
@@ -2518,8 +2601,16 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
   const text = (message.text ?? "").trim();
   const flat = deaccentLower(text);
   const action = actionOf(message, lang);
+  const inCommerceStep = step.startsWith("com_");
 
   // ---- Commandes globales (n'importe quelle étape) ----
+  if (action === BUTTONS.menuHelp) {
+    return {
+      step: "welcome",
+      context,
+      messages: [textMessage(t(lang, "suite.help")), ...(await welcomeMessages(settings, lang))],
+    };
+  }
   // Task 24 : synonymes anglais AJOUTÉS — les français restent prioritaires.
   // Task 24-E : idem pour les langues étendues (MENU_KEYWORDS).
   if (
@@ -2531,7 +2622,16 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
     MENU_KEYWORDS.has(flat) ||
     action === BUTTONS.backMenu
   ) {
-    return { step: "welcome", context, messages: await welcomeMessages(settings, lang) };
+    if (context.commerce) {
+      context.commerce = { ...context.commerce, pendingOp: undefined };
+    }
+    const prefix =
+      flat === "aide" || flat === "help" ? [textMessage(t(lang, "suite.help"))] : [];
+    return {
+      step: "welcome",
+      context,
+      messages: [...prefix, ...(await welcomeMessages(settings, lang))],
+    };
   }
   if (
     flat === "affilie" ||
@@ -2548,25 +2648,52 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
   if (action === BUTTONS.affiliateEarnings || flat === "gains" || flat === "earnings" || flat === "ganancias" || flat === "ganhos" || flat === "guadagni" || flat === "gewinne") {
     return { step, context, messages: await earningsMessages(user, settings, lang) };
   }
-  if (flat === "solde" || flat === "balance" || flat === "saldo") {
+  if (!inCommerceStep && (flat === "solde" || flat === "balance" || flat === "saldo")) {
     return { step, context, messages: await balanceMessages(user, settings, lang) };
   }
   if (
-    flat === "retirer" ||
-    flat === "retrait" ||
-    flat === "withdraw" ||
-    flat === "payout" ||
-    flat === "retirar" ||
-    action === BUTTONS.payoutRequest
+    action === BUTTONS.payoutRequest ||
+    (!inCommerceStep &&
+      (flat === "retirer" ||
+        flat === "retrait" ||
+        flat === "withdraw" ||
+        flat === "payout" ||
+        flat === "retirar"))
   ) {
     return { step, context, messages: await payoutMessages(user, settings, lang) };
   }
-  // Commande « abonnement » / « forfait » : statut du forfait actif, ou
-  // menu des offres si aucun forfait n'est actif (même message que le step).
-  if (flat === "abonnement" || flat === "abonnements" || flat === "forfait" || flat === "subscription" || flat === "plan" || flat === "suscripcion" || flat === "assinatura" || flat === "abbonamento") {
+  // Commande « abonnement » / « forfait » : contextuelle (Commerce ou CV/Pack).
+  if (
+    action === BUTTONS.menuSubscription ||
+    flat === "abonnement" ||
+    flat === "abonnements" ||
+    flat === "forfait" ||
+    flat === "subscription" ||
+    flat === "plan" ||
+    flat === "suscripcion" ||
+    flat === "assinatura" ||
+    flat === "abbonamento"
+  ) {
+    if (inCommerceStep || action === BUTTONS.menuSubscription) {
+      const enrolled = await isUserEnrolledInCommerce(user.id);
+      if (enrolled) {
+        return runCommerceDispatch(
+          input,
+          inCommerceStep ? step : "com_home",
+          COM_BUTTONS.menuSubscription,
+        );
+      }
+    }
     const subscription = await getActiveSubscription(user.id);
     if (subscription !== null) {
       return { step, context, messages: subscriptionStatusMessages(subscription, lang) };
+    }
+    if (await isUserEnrolledInCommerce(user.id)) {
+      return runCommerceDispatch(
+        input,
+        inCommerceStep ? step : "com_home",
+        COM_BUTTONS.menuSubscription,
+      );
     }
     return { step: "offers", context, messages: offersMessages(settings, lang) };
   }
@@ -2597,6 +2724,25 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
       return { step: "welcome", context: {}, messages: [textMessage(t(lang, "gdpr.farewell"))], deleteUser: true };
     }
     return { step: "welcome", context, messages: await welcomeMessages(settings, lang) };
+  }
+
+  // ---- Service n°2 : Gestion commerciale intelligente ----
+  if (
+    action === BUTTONS.menuCommerce ||
+    flat === "menu commerce" ||
+    flat === "gerer mon commerce" ||
+    flat === "mon commerce" ||
+    flat === "ouvrir ma boutique" ||
+    flat === "creer ma boutique"
+  ) {
+    return runCommerceDispatch(
+      input,
+      inCommerceStep ? step : "com_home",
+      COM_BUTTONS.menuCommerce,
+    );
+  }
+  if (inCommerceStep || (action !== undefined && action.startsWith("com_"))) {
+    return runCommerceDispatch(input);
   }
 
   // ---- Accueil ----
@@ -2656,6 +2802,17 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
       flat.includes("angebote")
     ) {
       return { step: "offers", context, messages: offersMessages(settings, lang) };
+    }
+    if (flat !== "" && looksLikeCommerceMessage(flat)) {
+      const enrolled = await isUserEnrolledInCommerce(user.id);
+      if (
+        enrolled ||
+        /\b(gerer mon commerce|gestion commerciale|ouvrir ma boutique|creer ma boutique)\b/.test(
+          flat,
+        )
+      ) {
+        return runCommerceDispatch(input, "com_home");
+      }
     }
     return { step: "welcome", context, messages: await welcomeMessages(settings, lang) };
   }
@@ -3553,39 +3710,94 @@ export async function processIncomingMessage(
       await attachReferral(normalizedPhone, message.text);
     }
 
-    // Vocaux (Task 23) : transcription IA via le relais (Groq Whisper
-    // → z-ai ASR) AVANT dispatch — la transcription est substituée au
-    // texte, donc TOUTES les étapes acceptent la voix sans changement.
-    // L'écho 🎙️ est préfixé aux réponses pour que l'utilisateur voie ce
-    // qui a été compris (fiabilité ASR toujours vérifiable).
+    let state = await db.wConversationState.findUnique({ where: { userId: user.id } });
+    if (!state) {
+      state = await db.wConversationState.create({
+        data: { userId: user.id, step: "welcome", context: {} as Prisma.InputJsonValue },
+      });
+    }
+    lang = normalizeBotLang(state.lang);
+
+    // Vocaux (Task 23 + Service 2) : transcription IA via le relais (Groq Whisper
+    // → z-ai ASR) AVANT dispatch — la transcription est substituée au texte,
+    // avec vérification d'entitlement vocal si l'utilisateur est dans le flux Commerce.
     let effectiveMessage = message;
     let voiceTranscript: string | undefined;
     if (message.kind === "audio" && (message.audioBase64 ?? "") !== "") {
+      const inCommerceStep = state.step.startsWith("com_");
+      let inCommerce = inCommerceStep;
+      let comBusinessId: string | undefined;
       try {
-        const transcription = await relayTranscribe(message.audioBase64 ?? "", message.audioMime ?? "audio/ogg");
+        if (!inCommerce) {
+          inCommerce = await isUserEnrolledInCommerce(user.id);
+        }
+        if (inCommerceStep) {
+          const comCtx = await resolveUserCommerceContext(user.id).catch(() => null);
+          comBusinessId = comCtx?.activeStore?.businessId;
+          if (comCtx?.activeStore) {
+            await assertCommerceEntitlement(comCtx.activeStore.ownerId, "voice");
+          }
+        }
+      } catch (err) {
+        if (err instanceof CommerceError) {
+          return [textMessage(`⚠️ ${err.userMessage}`)];
+        }
+      }
+
+      try {
+        const transcription = await relayTranscribeWithMeta(
+          message.audioBase64 ?? "",
+          message.audioMime ?? "audio/ogg",
+        );
         voiceTranscript = transcription.text;
         const combined = [message.text ?? "", transcription.text]
           .map((part) => part.trim())
           .filter((part) => part !== "")
           .join("\n");
         effectiveMessage = { kind: "text", text: combined.slice(0, 4000) };
+        if (inCommerce) {
+          await db.comVoiceTranscription
+            .create({
+              data: {
+                userId: user.id,
+                businessId: comBusinessId ?? null,
+                provider: transcription.provider,
+                model: transcription.model,
+                durationSec: transcription.estimatedDurationSec,
+                estimatedCostUsd:
+                  transcription.provider === "groq"
+                    ? Number(((transcription.estimatedDurationSec / 3600) * 0.04).toFixed(6))
+                    : 0,
+                transcriptLength: transcription.text.length,
+                success: true,
+              },
+            })
+            .catch(() => {});
+        }
         console.info(
           `[whatsapp/engine] vocal transcrit via ${transcription.provider} en ${transcription.durationMs} ms (${transcription.text.length} caracteres).`,
         );
       } catch (error) {
         console.error("[whatsapp/engine] transcription vocale impossible :", error);
-        // Retour précoce AVANT lecture de l'état : la langue de session
-        // n'est pas encore résolue — repli français (garantie du cahier
-        // des charges Task 24-B : jamais d'exception, message poli).
+        if (inCommerce) {
+          await db.comVoiceTranscription
+            .create({
+              data: {
+                userId: user.id,
+                businessId: comBusinessId ?? null,
+                provider: "groq",
+                model: "",
+                durationSec: 0,
+                estimatedCostUsd: 0,
+                transcriptLength: 0,
+                success: false,
+                errorDetail: String(error).slice(0, 300),
+              },
+            })
+            .catch(() => {});
+        }
         return [textMessage(t(lang, "voice.failure"))];
       }
-    }
-
-    let state = await db.wConversationState.findUnique({ where: { userId: user.id } });
-    if (!state) {
-      state = await db.wConversationState.create({
-        data: { userId: user.id, step: "welcome", context: {} as Prisma.InputJsonValue },
-      });
     }
 
     // Langue de session (Task 24) : normalisée depuis l'état persisté, puis
@@ -3593,7 +3805,6 @@ export async function processIncomingMessage(
     // du vocal — les vocaux dictent la langue via leur transcription).
     // Anti-clignotement intégré à resolveSessionLang (« ok », « 1 » ne
     // basculent jamais). Une bascule réelle est confirmée à l'utilisateur.
-    lang = normalizeBotLang(state.lang);
     const resolved = resolveSessionLang(effectiveMessage.text ?? "", lang);
     if (resolved.switched) {
       lang = resolved.lang;

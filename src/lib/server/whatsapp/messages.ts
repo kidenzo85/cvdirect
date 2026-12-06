@@ -63,6 +63,7 @@ export interface WOutMessage {
   documentBase64?: string;
   documentFilename?: string;
   documentCaption?: string;
+  documentUrl?: string;
   /** Lien de paiement My-CoolPay (kind "payment") */
   paymentUrl?: string;
   paymentLabel?: string;
@@ -108,6 +109,7 @@ export interface WJournalBody {
   documentFilename?: string;
   documentCaption?: string;
   documentChars?: number;
+  documentUrl?: string;
   /** Vocal entrant : mime + taille seulement (le base64 ne vit
    *  JAMAIS dans le journal ; la transcription est echoïée en texte
    *  dans la réponse du bot). */
@@ -144,6 +146,7 @@ export function journalBodyOf(message: WOutMessage): WJournalBody {
     body.documentChars = message.documentBase64.length;
     if (message.documentFilename !== undefined) body.documentFilename = message.documentFilename;
     if (message.documentCaption !== undefined) body.documentCaption = message.documentCaption;
+    if (message.documentUrl !== undefined) body.documentUrl = message.documentUrl;
   }
   if (message.paymentUrl !== undefined) body.paymentUrl = message.paymentUrl;
   if (message.paymentLabel !== undefined) body.paymentLabel = message.paymentLabel;

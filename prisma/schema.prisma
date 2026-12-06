@@ -123,6 +123,39 @@ model WUser {
   /// Forfaits mensuels achetés (quota de documents sur 30 jours)
   subscriptions      WSubscription[]
   createdAt      DateTime      @default(now())
+
+  // Relations Service n°2 — Gestion commerciale (additives, optionnelles)
+  comProfile             ComUserProfile?
+  comBusinessesOwned     ComBusiness[]           @relation("ComBusinessOwner")
+  comStoresOwned         ComStore[]              @relation("ComStoreOwner")
+  comMembersOwned        ComStoreMember[]        @relation("ComMemberOwner")
+  comMemberships         ComStoreMember[]        @relation("ComMemberUser")
+  comSellerCommissions   ComSellerCommission[]   @relation("ComSellerCommOwner")
+  comSalesOwned          ComSale[]               @relation("ComSaleOwner")
+  comSalesSold           ComSale[]               @relation("ComSaleSeller")
+  comSalesCancelled      ComSale[]               @relation("ComSaleCancelledBy")
+  comPurchasesOwned      ComPurchase[]           @relation("ComPurchaseOwner")
+  comPurchasesRecorded   ComPurchase[]           @relation("ComPurchaseRecordedBy")
+  comExpensesOwned       ComExpense[]            @relation("ComExpenseOwner")
+  comExpensesRecorded    ComExpense[]            @relation("ComExpenseRecordedBy")
+  comStockMovesOwned     ComStockMovement[]      @relation("ComStockMoveOwner")
+  comStockMovesDone      ComStockMovement[]      @relation("ComStockMoveActor")
+  comTransfersOwned      ComStockTransfer[]      @relation("ComTransferOwner")
+  comTransfersDone       ComStockTransfer[]      @relation("ComTransferActor")
+  comCashSessionsOpened  ComCashSession[]        @relation("ComCashSessionOpenedBy")
+  comCashSessionsClosed  ComCashSession[]        @relation("ComCashSessionClosedBy")
+  comCashMovesOwned      ComCashMovement[]       @relation("ComCashMoveOwner")
+  comCashMovesDone       ComCashMovement[]       @relation("ComCashMoveActor")
+  comDebtPaymentsDone    ComDebtPayment[]        @relation("ComDebtPaymentActor")
+  comSupplierPaysDone    ComSupplierPayment[]    @relation("ComSupplierPayActor")
+  comJournalEntriesDone  ComJournalEntry[]       @relation("ComJournalEntryActor")
+  comSubscriptions       ComSubscription[]
+  comPayments            ComPayment[]
+  comAiInteractions      ComAiInteraction[]
+  comVoiceTranscriptions ComVoiceTranscription[]
+  comNotificationPrefs   ComNotificationPreference[]
+  comNotifications       ComNotification[]
+  comAuditLogs           ComAuditLog[]           @relation("ComAuditActor")
 }
 
 /// State machine conversationnelle PERSISTÉE (§5 : functions stateless)
@@ -311,3 +344,1032 @@ model WEventLog {
   @@index([createdAt])
   @@index([kind, createdAt])
 }
+
+// ============================================================
+// SERVICE N°2 — GESTION COMMERCIALE INTELLIGENTE (ADDITIF)
+// Architecture multi-tenant, multi-commerces, multi-points de vente.
+// Identifiants UUID, transactions atomiques, champs inconnus nullables.
+// ============================================================
+
+model ComUserProfile {
+  id                    String    @id @default(uuid())
+  userId                String    @unique
+  user                  WUser     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  displayName           String    @default("")
+  defaultBusinessId     String?
+  defaultStoreId        String?
+  currency              String    @default("XAF")
+  timezone              String    @default("Africa/Douala")
+  fastConfirmMode       Boolean   @default(false)
+  onboardingStep        String    @default("not_started") // not_started | in_progress | completed
+  onboardingCompletedAt DateTime?
+  isSuspended           Boolean   @default(false)
+  suspendedReason       String    @default("")
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+}
+
+model ComBusiness {
+  id              String   @id @default(uuid())
+  ownerId         String
+  owner           WUser    @relation("ComBusinessOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  name            String
+  activityType    String   @default("Commerce général")
+  city            String   @default("")
+  currency        String   @default("XAF")
+  timezone        String   @default("Africa/Douala")
+  valuationMethod String   @default("weighted_average") // weighted_average | fifo
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  stores            ComStore[]
+  members           ComStoreMember[]
+  categories        ComCategory[]
+  products          ComProduct[]
+  expenseCategories ComExpenseCategory[]
+  accounts          ComAccount[]
+  journalEntries    ComJournalEntry[]
+  customers         ComCustomer[]
+  suppliers         ComSupplier[]
+  sales             ComSale[]
+  purchases         ComPurchase[]
+  expenses          ComExpense[]
+  cashRegisters     ComCashRegister[]
+  cashMovements     ComCashMovement[]
+  stockMovements    ComStockMovement[]
+  stockTransfers    ComStockTransfer[]
+  customerDebts     ComCustomerDebt[]
+  supplierDebts     ComSupplierDebt[]
+  commissions       ComSellerCommission[]
+
+  @@index([ownerId])
+}
+
+model ComStore {
+  id         String   @id @default(uuid())
+  businessId String
+  business   ComBusiness @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  ownerId    String
+  owner      WUser    @relation("ComStoreOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  name       String
+  location   String   @default("")
+  phone      String   @default("")
+  currency   String   @default("XAF")
+  isActive   Boolean  @default(true)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  members          ComStoreMember[]
+  products         ComProduct[]
+  inventory        ComInventory[]
+  inventoryLots    ComInventoryLot[]
+  stockMovements   ComStockMovement[]
+  transfersFrom    ComStockTransfer[]   @relation("TransferFromStore")
+  transfersTo      ComStockTransfer[]   @relation("TransferToStore")
+  customers        ComCustomer[]
+  suppliers        ComSupplier[]
+  customerDebts    ComCustomerDebt[]
+  debtPayments     ComDebtPayment[]
+  supplierDebts    ComSupplierDebt[]
+  supplierPayments ComSupplierPayment[]
+  sales            ComSale[]
+  purchases        ComPurchase[]
+  expenses         ComExpense[]
+  cashRegisters    ComCashRegister[]
+  cashSessions     ComCashSession[]
+  cashMovements    ComCashMovement[]
+  journalEntries   ComJournalEntry[]
+  commissions      ComSellerCommission[]
+
+  @@index([businessId])
+  @@index([ownerId])
+}
+
+model ComStoreMember {
+  id               String   @id @default(uuid())
+  businessId       String
+  business         ComBusiness @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  storeId          String?
+  store            ComStore? @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  ownerId          String
+  owner            WUser    @relation("ComMemberOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  userId           String
+  user             WUser    @relation("ComMemberUser", fields: [userId], references: [id], onDelete: Cascade)
+  displayName      String   @default("")
+  phone            String
+  role             String   @default("seller") // owner | manager | seller
+  permissions      Json
+  commissionRate   Float    @default(0)
+  monthlyTargetXaf Float    @default(0)
+  targetBonusXaf   Float    @default(0)
+  isActive         Boolean  @default(true)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  sales       ComSale[]
+  commissions ComSellerCommission[]
+
+  @@unique([storeId, userId])
+  @@index([userId])
+  @@index([ownerId])
+  @@index([businessId])
+}
+
+model ComSellerCommission {
+  id         String    @id @default(uuid())
+  ownerId    String
+  owner      WUser     @relation("ComSellerCommOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  businessId String
+  business   ComBusiness @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  storeId    String
+  store      ComStore  @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  memberId   String
+  member     ComStoreMember @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  saleId     String?
+  sale       ComSale?  @relation(fields: [saleId], references: [id], onDelete: SetNull)
+  periodKey  String
+  kind       String    @default("sale_percent") // sale_percent | target_bonus | reversal
+  baseAmount Float
+  rate       Float
+  amount     Float
+  status     String    @default("accrued") // accrued | paid | cancelled
+  paidAt     DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@index([memberId, periodKey])
+  @@index([ownerId, storeId])
+}
+
+model ComCategory {
+  id         String   @id @default(uuid())
+  ownerId    String
+  businessId String
+  business   ComBusiness @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  name       String
+  createdAt  DateTime @default(now())
+
+  products ComProduct[]
+
+  @@unique([businessId, name])
+  @@index([ownerId])
+}
+
+model ComProduct {
+  id                String   @id @default(uuid())
+  ownerId           String
+  businessId        String
+  business          ComBusiness @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  storeId           String
+  store             ComStore @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  categoryId        String?
+  category          ComCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  name              String
+  normalizedName    String
+  sku               String   @default("")
+  baseUnit          String   @default("pièce")
+  costPrice         Float?
+  sellPrice         Float
+  minStockThreshold Float    @default(5)
+  isArchived        Boolean  @default(false)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  units          ComProductUnit[]
+  inventory      ComInventory?
+  inventoryLots  ComInventoryLot[]
+  stockMovements ComStockMovement[]
+  saleItems      ComSaleItem[]
+  purchaseItems  ComPurchaseItem[]
+  transfersFrom  ComStockTransfer[] @relation("TransferFromProduct")
+  transfersTo    ComStockTransfer[] @relation("TransferToProduct")
+
+  @@index([storeId, normalizedName])
+  @@index([ownerId, businessId])
+}
+
+model ComProductUnit {
+  id                String     @id @default(uuid())
+  productId         String
+  product           ComProduct @relation(fields: [productId], references: [id], onDelete: Cascade)
+  unitName          String
+  normalizedUnit    String
+  factorToBase      Float
+  sellPriceOverride Float?
+  costPriceOverride Float?
+  createdAt         DateTime   @default(now())
+
+  @@unique([productId, normalizedUnit])
+}
+
+model ComInventory {
+  id             String     @id @default(uuid())
+  ownerId        String
+  storeId        String
+  store          ComStore   @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  productId      String     @unique
+  product        ComProduct @relation(fields: [productId], references: [id], onDelete: Cascade)
+  quantityBase   Float?
+  avgUnitCost    Float      @default(0)
+  lastMovementAt DateTime?
+  updatedAt      DateTime   @updatedAt
+
+  @@index([storeId])
+  @@index([ownerId])
+}
+
+model ComInventoryLot {
+  id                    String     @id @default(uuid())
+  ownerId               String
+  storeId               String
+  store                 ComStore   @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  productId             String
+  product               ComProduct @relation(fields: [productId], references: [id], onDelete: Cascade)
+  purchaseItemId        String?
+  quantityInitialBase   Float
+  quantityRemainingBase Float
+  unitCostBase          Float
+  receivedAt            DateTime   @default(now())
+
+  @@index([productId, quantityRemainingBase, receivedAt])
+  @@index([storeId])
+}
+
+model ComStockMovement {
+  id                 String     @id @default(uuid())
+  ownerId            String
+  owner              WUser      @relation("ComStockMoveOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  businessId         String
+  business           ComBusiness @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  storeId            String
+  store              ComStore   @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  productId          String
+  product            ComProduct @relation(fields: [productId], references: [id], onDelete: Cascade)
+  type               String // initial | sale | purchase | return_in | cancellation_in | adjustment | transfer_out | transfer_in
+  quantityDeltaBase  Float
+  unitInput          String
+  quantityInput      Float
+  unitCostBase       Float      @default(0)
+  quantityBeforeBase Float?
+  quantityAfterBase  Float
+  reason             String     @default("")
+  referenceType      String     @default("")
+  referenceId        String     @default("")
+  transferId         String?
+  transfer           ComStockTransfer? @relation(fields: [transferId], references: [id], onDelete: SetNull)
+  performedByUserId  String
+  performedBy        WUser      @relation("ComStockMoveActor", fields: [performedByUserId], references: [id], onDelete: Cascade)
+  createdAt          DateTime   @default(now())
+
+  @@index([storeId, productId, createdAt])
+  @@index([ownerId, createdAt])
+}
+
+model ComStockTransfer {
+  id                String   @id @default(uuid())
+  ownerId           String
+  owner             WUser    @relation("ComTransferOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  businessId        String
+  business          ComBusiness @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  fromStoreId       String
+  fromStore         ComStore @relation("TransferFromStore", fields: [fromStoreId], references: [id], onDelete: Cascade)
+  toStoreId         String
+  toStore           ComStore @relation("TransferToStore", fields: [toStoreId], references: [id], onDelete: Cascade)
+  fromProductId     String
+  fromProduct       ComProduct @relation("TransferFromProduct", fields: [fromProductId], references: [id], onDelete: Cascade)
+  toProductId       String
+  toProduct         ComProduct @relation("TransferToProduct", fields: [toProductId], references: [id], onDelete: Cascade)
+  quantityBase      Float
+  unitInput         String
+  quantityInput     Float
+  unitCostBase      Float    @default(0)
+  status            String   @default("completed") // completed | cancelled
+  note              String   @default("")
+  performedByUserId String
+  performedBy       WUser    @relation("ComTransferActor", fields: [performedByUserId], references: [id], onDelete: Cascade)
+  createdAt         DateTime @default(now())
+
+  movements ComStockMovement[]
+
+  @@index([ownerId, createdAt])
+  @@index([fromStoreId, toStoreId])
+}
+
+model ComCustomer {
+  id             String   @id @default(uuid())
+  ownerId        String
+  businessId     String
+  business       ComBusiness @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  storeId        String
+  store          ComStore @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  name           String
+  normalizedName String
+  phone          String   @default("")
+  notes          String   @default("")
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  sales        ComSale[]
+  debts        ComCustomerDebt[]
+  debtPayments ComDebtPayment[]
+
+  @@index([storeId, normalizedName])
+  @@index([ownerId])
+}
+
+model ComSupplier {
+  id             String   @id @default(uuid())
+  ownerId        String
+  businessId     String
+  business       ComBusiness @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  storeId        String
+  store          ComStore @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  name           String
+  normalizedName String
+  phone          String   @default("")
+  notes          String   @default("")
+  isDefault      Boolean  @default(false)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  purchases        ComPurchase[]
+  debts            ComSupplierDebt[]
+  supplierPayments ComSupplierPayment[]
+
+  @@index([storeId, normalizedName])
+  @@index([ownerId])
+}
+
+model ComCustomerDebt {
+  id              String    @id @default(uuid())
+  ownerId         String
+  businessId      String
+  business        ComBusiness @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  storeId         String
+  store           ComStore  @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  customerId      String
+  customer        ComCustomer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  saleId          String?
+  sale            ComSale?  @relation(fields: [saleId], references: [id], onDelete: SetNull)
+  initialAmount   Float
+  paidAmount      Float     @default(0)
+  remainingAmount Float
+  dueDate         DateTime?
+  status          String    @default("open") // open | partial | settled | cancelled
+  note            String    @default("")
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  payments ComDebtPayment[]
+
+  @@index([storeId, status])
+  @@index([customerId, status])
+  @@index([ownerId])
+}
+
+model ComDebtPayment {
+  id               String          @id @default(uuid())
+  ownerId          String
+  businessId       String
+  storeId          String
+  store            ComStore        @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  customerId       String
+  customer         ComCustomer     @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  debtId           String
+  debt             ComCustomerDebt @relation(fields: [debtId], references: [id], onDelete: Cascade)
+  amount           Float
+  paymentMethod    String          @default("cash")
+  cashRegisterId   String?
+  recordedByUserId String
+  recordedBy       WUser           @relation("ComDebtPaymentActor", fields: [recordedByUserId], references: [id], onDelete: Cascade)
+  note             String          @default("")
+  paidAt           DateTime        @default(now())
+
+  @@index([customerId, paidAt])
+  @@index([ownerId, storeId])
+}
+
+model ComSupplierDebt {
+  id              String    @id @default(uuid())
+  ownerId         String
+  businessId      String
+  business        ComBusiness @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  storeId         String
+  store           ComStore  @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  supplierId      String
+  supplier        ComSupplier @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  purchaseId      String?
+  purchase        ComPurchase? @relation(fields: [purchaseId], references: [id], onDelete: SetNull)
+  initialAmount   Float
+  paidAmount      Float     @default(0)
+  remainingAmount Float
+  dueDate         DateTime?
+  status          String    @default("open") // open | partial | settled | cancelled
+  note            String    @default("")
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  payments ComSupplierPayment[]
+
+  @@index([storeId, status])
+  @@index([supplierId, status])
+  @@index([ownerId])
+}
+
+model ComSupplierPayment {
+  id               String          @id @default(uuid())
+  ownerId          String
+  businessId       String
+  storeId          String
+  store            ComStore        @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  supplierId       String
+  supplier         ComSupplier     @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  debtId           String
+  debt             ComSupplierDebt @relation(fields: [debtId], references: [id], onDelete: Cascade)
+  amount           Float
+  paymentMethod    String          @default("cash")
+  cashRegisterId   String?
+  recordedByUserId String
+  recordedBy       WUser           @relation("ComSupplierPayActor", fields: [recordedByUserId], references: [id], onDelete: Cascade)
+  note             String          @default("")
+  paidAt           DateTime        @default(now())
+
+  @@index([supplierId, paidAt])
+  @@index([ownerId, storeId])
+}
+
+model ComSale {
+  id                String   @id @default(uuid())
+  ownerId           String
+  owner             WUser    @relation("ComSaleOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  businessId        String
+  business          ComBusiness @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  storeId           String
+  store             ComStore @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  receiptNumber     String
+  customerId        String?
+  customer          ComCustomer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  sellerUserId      String
+  seller            WUser    @relation("ComSaleSeller", fields: [sellerUserId], references: [id], onDelete: Cascade)
+  sellerMemberId    String?
+  sellerMember      ComStoreMember? @relation(fields: [sellerMemberId], references: [id], onDelete: SetNull)
+  subtotalAmount    Float
+  discountAmount    Float    @default(0)
+  totalAmount       Float
+  paidAmount        Float
+  creditAmount      Float    @default(0)
+  cogsAmount        Float    @default(0)
+  grossMarginAmount Float    @default(0)
+  currency          String   @default("XAF")
+  status            String   @default("completed") // completed | cancelled | refunded
+  cancelledAt       DateTime?
+  cancelReason      String   @default("")
+  cancelledByUserId String?
+  cancelledBy       WUser?   @relation("ComSaleCancelledBy", fields: [cancelledByUserId], references: [id], onDelete: SetNull)
+  idempotencyKey    String?  @unique
+  note              String   @default("")
+  soldAt            DateTime @default(now())
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  items       ComSaleItem[]
+  payments    ComSalePayment[]
+  debts       ComCustomerDebt[]
+  commissions ComSellerCommission[]
+
+  @@index([storeId, soldAt])
+  @@index([ownerId, soldAt])
+  @@index([sellerUserId, soldAt])
+}
+
+model ComSaleItem {
+  id             String     @id @default(uuid())
+  saleId         String
+  sale           ComSale    @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  productId      String
+  product        ComProduct @relation(fields: [productId], references: [id], onDelete: Restrict)
+  productName    String
+  unitInput      String
+  quantityInput  Float
+  quantityBase   Float
+  unitPriceInput Float
+  discountAmount Float      @default(0)
+  lineTotal      Float
+  unitCostBase   Float      @default(0)
+  lineCogs       Float      @default(0)
+
+  @@index([saleId])
+  @@index([productId])
+}
+
+model ComSalePayment {
+  id             String           @id @default(uuid())
+  saleId         String
+  sale           ComSale          @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  method         String // cash | mobile_money | bank | credit
+  amount         Float
+  cashRegisterId String?
+  cashRegister   ComCashRegister? @relation(fields: [cashRegisterId], references: [id], onDelete: SetNull)
+  reference      String           @default("")
+
+  @@index([saleId])
+}
+
+model ComPurchase {
+  id               String   @id @default(uuid())
+  ownerId          String
+  owner            WUser    @relation("ComPurchaseOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  businessId       String
+  business         ComBusiness @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  storeId          String
+  store            ComStore @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  purchaseNumber   String
+  supplierId       String?
+  supplier         ComSupplier? @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  recordedByUserId String
+  recordedBy       WUser    @relation("ComPurchaseRecordedBy", fields: [recordedByUserId], references: [id], onDelete: Cascade)
+  subtotalAmount   Float
+  transportFee     Float    @default(0)
+  otherFees        Float    @default(0)
+  totalAmount      Float
+  paidAmount       Float
+  debtAmount       Float    @default(0)
+  currency         String   @default("XAF")
+  invoiceRef       String   @default("")
+  dueDate          DateTime?
+  status           String   @default("completed") // completed | cancelled
+  idempotencyKey   String?  @unique
+  note             String   @default("")
+  purchasedAt      DateTime @default(now())
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  items ComPurchaseItem[]
+  debts ComSupplierDebt[]
+
+  @@index([storeId, purchasedAt])
+  @@index([ownerId, purchasedAt])
+}
+
+model ComPurchaseItem {
+  id                 String      @id @default(uuid())
+  purchaseId         String
+  purchase           ComPurchase @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  productId          String
+  product            ComProduct  @relation(fields: [productId], references: [id], onDelete: Restrict)
+  productName        String
+  unitInput          String
+  quantityInput      Float
+  quantityBase       Float
+  unitCostInput      Float
+  landedUnitCostBase Float
+  lineTotal          Float
+
+  @@index([purchaseId])
+  @@index([productId])
+}
+
+model ComExpenseCategory {
+  id             String   @id @default(uuid())
+  ownerId        String
+  businessId     String
+  business       ComBusiness @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  name           String
+  normalizedName String
+  accountCode    String   @default("658")
+  isSystem       Boolean  @default(false)
+  createdAt      DateTime @default(now())
+
+  expenses ComExpense[]
+
+  @@unique([businessId, normalizedName])
+  @@index([ownerId])
+}
+
+model ComExpense {
+  id               String   @id @default(uuid())
+  ownerId          String
+  owner            WUser    @relation("ComExpenseOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  businessId       String
+  business         ComBusiness @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  storeId          String
+  store            ComStore @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  categoryId       String
+  category         ComExpenseCategory @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  categoryName     String
+  amount           Float
+  currency         String   @default("XAF")
+  paymentMethod    String   @default("cash")
+  cashRegisterId   String?
+  description      String   @default("")
+  recordedByUserId String
+  recordedBy       WUser    @relation("ComExpenseRecordedBy", fields: [recordedByUserId], references: [id], onDelete: Cascade)
+  status           String   @default("completed") // completed | cancelled
+  idempotencyKey   String?  @unique
+  incurredAt       DateTime @default(now())
+  createdAt        DateTime @default(now())
+
+  @@index([storeId, incurredAt])
+  @@index([ownerId, incurredAt])
+}
+
+model ComCashRegister {
+  id             String   @id @default(uuid())
+  ownerId        String
+  businessId     String
+  business       ComBusiness @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  storeId        String
+  store          ComStore @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  name           String
+  type           String // cash | mobile_money | bank
+  currency       String   @default("XAF")
+  currentBalance Float?
+  isDefault      Boolean  @default(false)
+  isActive       Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  sessions     ComCashSession[]
+  movements    ComCashMovement[]
+  salePayments ComSalePayment[]
+
+  @@index([storeId, type])
+  @@index([ownerId])
+}
+
+model ComCashSession {
+  id                 String    @id @default(uuid())
+  ownerId            String
+  storeId            String
+  store              ComStore  @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  cashRegisterId     String
+  cashRegister       ComCashRegister @relation(fields: [cashRegisterId], references: [id], onDelete: Cascade)
+  openedByUserId     String
+  openedBy           WUser     @relation("ComCashSessionOpenedBy", fields: [openedByUserId], references: [id], onDelete: Cascade)
+  openedAt           DateTime  @default(now())
+  openingBalance     Float
+  closedByUserId     String?
+  closedBy           WUser?    @relation("ComCashSessionClosedBy", fields: [closedByUserId], references: [id], onDelete: SetNull)
+  closedAt           DateTime?
+  theoreticalBalance Float?
+  physicalBalance    Float?
+  discrepancy        Float?
+  status             String    @default("open") // open | closed
+  note               String    @default("")
+
+  movements ComCashMovement[]
+
+  @@index([cashRegisterId, status])
+  @@index([storeId, openedAt])
+}
+
+model ComCashMovement {
+  id                String   @id @default(uuid())
+  ownerId           String
+  owner             WUser    @relation("ComCashMoveOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  businessId        String
+  business          ComBusiness @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  storeId           String
+  store             ComStore @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  cashRegisterId    String
+  cashRegister      ComCashRegister @relation(fields: [cashRegisterId], references: [id], onDelete: Cascade)
+  sessionId         String?
+  session           ComCashSession? @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+  type              String // opening | sale_in | debt_in | purchase_out | supplier_out | expense_out | owner_withdrawal | owner_deposit | bank_deposit | transfer_in | transfer_out | discrepancy_adj | refund_out
+  direction         String // in | out
+  amount            Float
+  balanceBefore     Float?
+  balanceAfter      Float
+  description       String   @default("")
+  referenceType     String   @default("")
+  referenceId       String   @default("")
+  performedByUserId String
+  performedBy       WUser    @relation("ComCashMoveActor", fields: [performedByUserId], references: [id], onDelete: Cascade)
+  createdAt         DateTime @default(now())
+
+  @@index([cashRegisterId, createdAt])
+  @@index([storeId, createdAt])
+  @@index([ownerId, createdAt])
+}
+
+model ComAccount {
+  id         String   @id @default(uuid())
+  ownerId    String
+  businessId String
+  business   ComBusiness @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  code       String
+  name       String
+  type       String // asset | liability | equity | revenue | expense
+  isSystem   Boolean  @default(true)
+  createdAt  DateTime @default(now())
+
+  lines ComJournalLine[]
+
+  @@unique([businessId, code])
+  @@index([ownerId])
+}
+
+model ComJournalEntry {
+  id                String   @id @default(uuid())
+  ownerId           String
+  businessId        String
+  business          ComBusiness @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  storeId           String
+  store             ComStore @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  entryNumber       String
+  journalType       String // sales | purchases | expenses | cash | general
+  entryDate         DateTime @default(now())
+  description       String
+  sourceType        String
+  sourceId          String
+  reversesEntryId   String?
+  reversesEntry     ComJournalEntry? @relation("JournalReversal", fields: [reversesEntryId], references: [id], onDelete: SetNull)
+  reversedBy        ComJournalEntry[] @relation("JournalReversal")
+  performedByUserId String
+  performedBy       WUser    @relation("ComJournalEntryActor", fields: [performedByUserId], references: [id], onDelete: Cascade)
+  createdAt         DateTime @default(now())
+
+  lines ComJournalLine[]
+
+  @@index([businessId, entryDate])
+  @@index([storeId, journalType, entryDate])
+  @@index([sourceType, sourceId])
+}
+
+model ComJournalLine {
+  id          String          @id @default(uuid())
+  entryId     String
+  entry       ComJournalEntry @relation(fields: [entryId], references: [id], onDelete: Cascade)
+  accountId   String
+  account     ComAccount      @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  accountCode String
+  accountName String
+  debit       Float           @default(0)
+  credit      Float           @default(0)
+  label       String          @default("")
+
+  @@index([entryId])
+  @@index([accountId])
+}
+
+model ComPlan {
+  id                     String   @id @default(uuid())
+  code                   String   @unique
+  name                   String
+  description            String   @default("")
+  serviceScope           String   @default("commerce_only") // commerce_only | bundle | cv_only
+  priceMonthlyXaf        Int      @default(0)
+  priceMonthlyUsd        Float    @default(0)
+  currency               String   @default("XAF")
+  durationDays           Int      @default(30)
+  gracePeriodDays        Int      @default(5)
+  maxBusinesses          Int      @default(1)
+  maxStores              Int      @default(1)
+  maxEmployees           Int      @default(2)
+  maxMonthlyOperations   Int?
+  maxMonthlyAiCalls      Int?
+  maxMonthlyVoiceMinutes Int?
+  voiceEnabled           Boolean  @default(true)
+  advancedReports        Boolean  @default(false)
+  proactiveAi            Boolean  @default(false)
+  exportEnabled          Boolean  @default(false)
+  cvMonthlyQuota         Int      @default(0)
+  historyRetentionMonths Int      @default(12)
+  isTrial                Boolean  @default(false)
+  isActive               Boolean  @default(true)
+  sortOrder              Int      @default(0)
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+
+  subscriptions ComSubscription[]
+  payments      ComPayment[]
+}
+
+model ComPromotion {
+  id                String    @id @default(uuid())
+  code              String    @unique
+  name              String
+  discountPercent   Int       @default(0)
+  discountFixedXaf  Int       @default(0)
+  validFrom         DateTime  @default(now())
+  validUntil        DateTime?
+  maxUses           Int?
+  usedCount         Int       @default(0)
+  isActive          Boolean   @default(true)
+  createdAt         DateTime  @default(now())
+
+  payments ComPayment[]
+}
+
+model ComSubscription {
+  id                      String    @id @default(uuid())
+  userId                  String
+  user                    WUser     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  planId                  String
+  plan                    ComPlan   @relation(fields: [planId], references: [id], onDelete: Restrict)
+  serviceScope            String    @default("commerce_only") // commerce_only | bundle
+  status                  String    @default("trial") // trial | active | pending_payment | payment_failed | grace_period | suspended | cancelled
+  currentPeriodStart      DateTime  @default(now())
+  currentPeriodEnd        DateTime
+  graceEndsAt             DateTime?
+  extraStoresPurchased    Int       @default(0)
+  autoRenewReminderSentAt DateTime?
+  cancelledAt             DateTime?
+  createdAt               DateTime  @default(now())
+  updatedAt               DateTime  @updatedAt
+
+  events   ComSubscriptionEvent[]
+  payments ComPayment[]
+
+  @@index([userId, status])
+  @@index([currentPeriodEnd])
+}
+
+model ComSubscriptionEvent {
+  id             String          @id @default(uuid())
+  subscriptionId String
+  subscription   ComSubscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+  type           String // created | activated | renewed | grace_entered | suspended | cancelled | upgraded | payment_failed
+  fromStatus     String          @default("")
+  toStatus       String
+  metadata       Json            @default("{}")
+  createdAt      DateTime        @default(now())
+
+  @@index([subscriptionId, createdAt])
+}
+
+model ComPayment {
+  id                    String           @id @default(uuid())
+  userId                String
+  user                  WUser            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  subscriptionId        String?
+  subscription          ComSubscription? @relation(fields: [subscriptionId], references: [id], onDelete: SetNull)
+  planId                String?
+  plan                  ComPlan?         @relation(fields: [planId], references: [id], onDelete: SetNull)
+  promotionId           String?
+  promotion             ComPromotion?    @relation(fields: [promotionId], references: [id], onDelete: SetNull)
+  provider              String // mycoolpay | paypal
+  providerTransactionId String           @unique
+  amount                Float
+  currency              String           @default("XAF")
+  status                String           @default("pending") // pending | paid | failed | refunded
+  purpose               String           @default("subscription") // subscription | renewal | upgrade | extra_store
+  receiptNumber         String           @default("")
+  checkoutUrl           String           @default("")
+  metadata              Json             @default("{}")
+  paidAt                DateTime?
+  refundedAt            DateTime?
+  createdAt             DateTime         @default(now())
+  updatedAt             DateTime         @updatedAt
+
+  events ComPaymentEvent[]
+
+  @@index([userId, status])
+  @@index([createdAt])
+}
+
+model ComPaymentEvent {
+  id              String     @id @default(uuid())
+  paymentId       String
+  payment         ComPayment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  provider        String
+  externalEventId String     @unique
+  eventType       String
+  status          String
+  payload         Json
+  createdAt       DateTime   @default(now())
+}
+
+model ComAiInteraction {
+  id               String   @id @default(uuid())
+  userId           String
+  user             WUser    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  businessId       String?
+  storeId          String?
+  provider         String // deepseek | zai | deterministic
+  model            String   @default("")
+  intent           String   @default("")
+  confidence       Float    @default(1)
+  promptTokens     Int      @default(0)
+  completionTokens Int      @default(0)
+  estimatedCostUsd Float    @default(0)
+  latencyMs        Int      @default(0)
+  success          Boolean  @default(true)
+  errorDetail      String   @default("")
+  inputPreview     String   @default("")
+  createdAt        DateTime @default(now())
+
+  @@index([userId, createdAt])
+  @@index([success, createdAt])
+}
+
+model ComVoiceTranscription {
+  id               String   @id @default(uuid())
+  userId           String
+  user             WUser    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  businessId       String?
+  provider         String // groq | zai
+  model            String   @default("")
+  durationSec      Float    @default(0)
+  estimatedCostUsd Float    @default(0)
+  transcriptLength Int      @default(0)
+  success          Boolean  @default(true)
+  errorDetail      String   @default("")
+  createdAt        DateTime @default(now())
+
+  @@index([userId, createdAt])
+}
+
+model ComNotificationPreference {
+  id                 String   @id @default(uuid())
+  userId             String
+  user               WUser    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  businessId         String?
+  dailySummary       Boolean  @default(true)
+  weeklySummary      Boolean  @default(true)
+  monthlyReport      Boolean  @default(true)
+  stockAlerts        Boolean  @default(true)
+  debtReminders      Boolean  @default(true)
+  expenseAnomalies   Boolean  @default(true)
+  cashDiscrepancies  Boolean  @default(true)
+  subscriptionAlerts Boolean  @default(true)
+  dailySummaryHour   Int      @default(20)
+  weeklySummaryDay   Int      @default(0)
+  optedOut           Boolean  @default(false)
+  updatedAt          DateTime @updatedAt
+
+  @@unique([userId, businessId])
+}
+
+model ComNotification {
+  id        String    @id @default(uuid())
+  userId    String
+  user      WUser     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  businessId String?
+  storeId   String?
+  type      String // low_stock | out_of_stock | overdue_debt | subscription_expiry | payment_confirmed | daily_summary | cash_discrepancy | expense_anomaly | monthly_report
+  title     String
+  body      String
+  channel   String    @default("whatsapp")
+  status    String    @default("pending") // pending | sent | skipped_window | skipped_opted_out | failed
+  dedupeKey String?   @unique
+  sentAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId, status, createdAt])
+}
+
+model ComScheduledJob {
+  id          String    @id @default(uuid())
+  type        String // daily_summary | weekly_summary | monthly_report | stock_alerts | debt_reminders | subscription_sweep
+  dedupeKey   String    @unique
+  payload     Json      @default("{}")
+  status      String    @default("pending") // pending | running | completed | failed
+  attempts    Int       @default(0)
+  maxAttempts Int       @default(3)
+  runAt       DateTime  @default(now())
+  startedAt   DateTime?
+  completedAt DateTime?
+  lastError   String    @default("")
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([status, runAt])
+}
+
+model ComExportFile {
+  id            String   @id @default(uuid())
+  ownerId       String
+  businessId    String?
+  storeId       String?
+  token         String   @unique
+  kind          String // pdf_report | pdf_receipt | pdf_inventory | pdf_debtors | xlsx_sales | xlsx_inventory | xlsx_debtors | xlsx_expenses | xlsx_accounting
+  filename      String
+  mimeType      String
+  contentBase64 String
+  expiresAt     DateTime
+  createdAt     DateTime @default(now())
+
+  @@index([ownerId, createdAt])
+}
+
+model ComAuditLog {
+  id          String   @id @default(uuid())
+  ownerId     String?
+  businessId  String?
+  storeId     String?
+  actorUserId String?
+  actor       WUser?   @relation("ComAuditActor", fields: [actorUserId], references: [id], onDelete: SetNull)
+  actorRole   String   @default("system")
+  action      String
+  entityType  String
+  entityId    String
+  beforeData  Json?
+  afterData   Json?
+  metadata    Json?
+  createdAt   DateTime @default(now())
+
+  @@index([ownerId, createdAt])
+  @@index([entityType, entityId])
+}
+

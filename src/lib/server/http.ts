@@ -8,8 +8,8 @@ import { NextResponse } from "next/server";
 import type { ZodError } from "zod";
 
 /** Réponse de succès standard : { ok: true, ...data }. */
-export function jsonOk<TData extends object>(data: TData): NextResponse {
-  return NextResponse.json({ ok: true, ...data });
+export function jsonOk<TData extends object>(data: TData, status: number = 200): NextResponse {
+  return NextResponse.json({ ok: true, ...data }, { status });
 }
 
 /** Réponse d'erreur standard : { ok: false, error } avec le statut HTTP approprié. */

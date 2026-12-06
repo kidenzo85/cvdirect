@@ -101,6 +101,16 @@ export const BOT_STRINGS = {
   "welcome.opt.affiliation.desc": { fr: "Gagnez des commissions", en: "Earn commissions", es: "Gana comisiones", pt: "Ganhe comissões", it: "Guadagna commissioni", de: "Provisionen verdienen", ar: "اربح عمولات" },
   "welcome.opt.offers": { fr: "🎁 Nos offres", en: "🎁 Our offers", es: "🎁 Nuestras ofertas", pt: "🎁 Nossas ofertas", it: "🎁 Le nostre offerte", de: "🎁 Unsere Angebote", ar: "🎁 عروضنا" },
   "welcome.opt.offers.desc": { fr: "Pack et forfait : économisez", en: "Packs & plans: save money", es: "Packs y planes: ahorra", pt: "Pacotes e planos: economize", it: "Pacchetti e abbonamenti: risparmia", de: "Pakete und Abos: sparen", ar: "باقات واشتراكات: وفّر" },
+  "welcome.opt.commerce": { fr: "🏪 Gérer mon commerce", en: "🏪 Manage my business", es: "🏪 Gestionar mi negocio", pt: "🏪 Gerir meu negócio", it: "🏪 Gestisci la mia attività", de: "🏪 Geschäft verwalten", ar: "🏪 إدارة متجري" },
+  "welcome.opt.commerce.desc": { fr: "Ventes, stock, caisse & bilan", en: "Sales, stock, cash & reports", es: "Ventas, stock y balance", pt: "Vendas, estoque e caixa", it: "Vendite, stock e cassa", de: "Verkäufe, Lager & Kasse", ar: "المبيعات والمخزون والتقارير" },
+  "welcome.opt.subscription": { fr: "💳 Mon abonnement", en: "💳 My subscription", es: "💳 Mi suscripción", pt: "💳 Minha assinatura", it: "💳 Il mio abbonamento", de: "💳 Mein Abo", ar: "💳 اشتراكي" },
+  "welcome.opt.subscription.desc": { fr: "Forfaits & renouvellement", en: "Plans & renewal", es: "Planes y renovación", pt: "Planos e renovação", it: "Piani e rinnovo", de: "Tarife & Verlängerung", ar: "الباقات والتجديد" },
+  "welcome.opt.help": { fr: "❓ Aide et assistance", en: "❓ Help & support", es: "❓ Ayuda y soporte", pt: "❓ Ajuda e suporte", it: "❓ Aiuto e supporto", de: "❓ Hilfe & Support", ar: "❓ المساعدة والدعم" },
+  "welcome.opt.help.desc": { fr: "Comment utiliser l'assistant", en: "How to use the assistant", es: "Cómo usar el asistente", pt: "Como usar o assistente", it: "Come usare l'assistente", de: "Anleitung", ar: "كيفية الاستخدام" },
+  "suite.help": {
+    fr: "👋 *Guide rapide de votre assistant :*\n\n1️⃣ *CV & Lettres* : choisissez « Créer un CV » ou « Lettre de motivation ».\n2️⃣ *Gestion commerciale* : choisissez « Gérer mon commerce » ou parlez-moi directement en texte ou en vocal 🎙️ :\n• _« J'ai vendu 3 sacs de riz à 18 000 »_\n• _« J'ai dépensé 3 000 pour le transport »_\n• _« Combien de sacs de riz me reste-t-il ? »_\n• _« Quel est mon bilan ? »_\n\nCommandes rapides : *MENU*, *MENU COMMERCE*, *MON STOCK*, *MON SOLDE*, *MON BILAN*, *ANNULER*.",
+    en: "👋 *Quick guide:*\n\n1️⃣ *CV & Letters*: tap “Create a CV” or “Cover letter”.\n2️⃣ *Business Management*: tap “Manage my business” or talk to me via text or voice 🎙️:\n• _“I sold 3 bags of rice at 18,000”_\n• _“I spent 3,000 on transport”_\n• _“How much rice do I have left?”_\n• _“Show my report”_\n\nQuick commands: *MENU*, *MON STOCK*, *MON SOLDE*, *MON BILAN*, *ANNULER*.",
+  },
 
   // ----------------------------------------------------------
   // Galeries de modèles

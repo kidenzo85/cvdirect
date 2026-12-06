@@ -5,8 +5,9 @@
 // ============================================================
 
 import { useSyncExternalStore } from "react";
+import Link from "next/link";
 import { useTheme } from "next-themes";
-import { FileText, HelpCircle, Moon, Sun } from "lucide-react";
+import { FileText, HelpCircle, Moon, ShieldCheck, Sun } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useUiStore } from "@/store/ui-store";
 
@@ -43,7 +44,7 @@ export function AppHeader() {
           <div className="min-w-0">
             <p className="truncate text-base font-bold tracking-tight">CVDirect</p>
             <p className="hidden truncate text-xs text-muted-foreground sm:block">
-              CV &amp; lettres de motivation, envoyés via WhatsApp
+              CV, lettres de motivation &amp; gestion commerciale WhatsApp
             </p>
           </div>
         </div>
@@ -73,6 +74,13 @@ export function AppHeader() {
             <HelpCircle aria-hidden="true" />
             <span className="hidden sm:inline">Guide</span>
             <span className="sr-only sm:hidden">Guide d&apos;utilisation</span>
+          </Button>
+          <Button asChild variant="outline" className="h-11 cursor-pointer">
+            <Link href="/admin">
+              <ShieldCheck aria-hidden="true" />
+              <span className="hidden sm:inline">Admin</span>
+              <span className="sr-only sm:hidden">Back-Office Admin</span>
+            </Link>
           </Button>
         </nav>
       </div>

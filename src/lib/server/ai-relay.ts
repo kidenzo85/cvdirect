@@ -219,6 +219,8 @@ interface DeepSeekAttempt {
   permanent: boolean;
   /** true = délai dépassé : pas de relance (le temps est déjà consommé). */
   timedOut: boolean;
+  promptTokens?: number;
+  completionTokens?: number;
 }
 
 async function deepSeekChatCompletion(
@@ -226,6 +228,7 @@ async function deepSeekChatCompletion(
   system: string,
   user: string,
   timeoutMs: number,
+  options?: { jsonMode?: boolean; temperature?: number },
 ): Promise<DeepSeekAttempt> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -242,7 +245,8 @@ async function deepSeekChatCompletion(
           { role: "system", content: system },
           { role: "user", content: user },
         ],
-        temperature: 0.3,
+        temperature: options?.temperature ?? 0.3,
+        ...(options?.jsonMode ? { response_format: { type: "json_object" } } : {}),
         stream: false,
       }),
       signal: controller.signal,
@@ -277,10 +281,22 @@ async function deepSeekChatCompletion(
     const first = choices[0] as Record<string, unknown> | undefined;
     const message = first && typeof first.message === "object" ? (first.message as Record<string, unknown>) : null;
     const content = typeof message?.content === "string" ? message.content.trim() : "";
+    const usage = payload && typeof payload.usage === "object" ? (payload.usage as Record<string, unknown>) : null;
+    const promptTokens = typeof usage?.prompt_tokens === "number" ? usage.prompt_tokens : 0;
+    const completionTokens = typeof usage?.completion_tokens === "number" ? usage.completion_tokens : 0;
     if (content === "") {
       return { ok: false, text: "", status: response.status, error: "DeepSeek : réponse vide", permanent: false, timedOut: false };
     }
-    return { ok: true, text: content, status: response.status, error: "", permanent: false, timedOut: false };
+    return {
+      ok: true,
+      text: content,
+      status: response.status,
+      error: "",
+      permanent: false,
+      timedOut: false,
+      promptTokens,
+      completionTokens,
+    };
   } catch (error) {
     const aborted = error instanceof Error && error.name === "AbortError";
     return {
@@ -413,6 +429,69 @@ export async function relayComplete(system: string, user: string): Promise<strin
   const text = await zaiComplete(system, user);
   lastChatProvider = "zai";
   return text;
+}
+
+export interface ChatMetaResult {
+  text: string;
+  provider: "deepseek" | "zai";
+  model: string;
+  promptTokens: number;
+  completionTokens: number;
+  durationMs: number;
+}
+
+/**
+ * Variante avec télémétrie (tokens, latence, modèle) + JSON mode optionnel
+ * pour le moteur de gestion commerciale (Service n°2).
+ */
+export async function relayCompleteWithMeta(
+  system: string,
+  user: string,
+  options?: {
+    modelOverride?: string;
+    jsonMode?: boolean;
+    temperature?: number;
+  },
+): Promise<ChatMetaResult> {
+  const startedAt = Date.now();
+  if (deepSeekConfigured()) {
+    const model = options?.modelOverride?.trim() || deepSeekModel();
+    let attempt = await deepSeekChatCompletion(model, system, user, DEEPSEEK_TIMEOUT_MS, {
+      jsonMode: options?.jsonMode,
+      temperature: options?.temperature,
+    });
+    if (!attempt.ok && !attempt.permanent && !attempt.timedOut) {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      attempt = await deepSeekChatCompletion(model, system, user, DEEPSEEK_TIMEOUT_MS, {
+        jsonMode: options?.jsonMode,
+        temperature: options?.temperature,
+      });
+    }
+    if (attempt.ok) {
+      lastChatProvider = "deepseek";
+      lastChatError = null;
+      return {
+        text: attempt.text,
+        provider: "deepseek",
+        model,
+        promptTokens: attempt.promptTokens ?? Math.ceil((system.length + user.length) / 4),
+        completionTokens: attempt.completionTokens ?? Math.ceil(attempt.text.length / 4),
+        durationMs: Date.now() - startedAt,
+      };
+    }
+    lastChatError = attempt.error;
+    console.error(`[ai-relay] ${attempt.error} — repli z-ai.`);
+  }
+  const text = await zaiComplete(system, user);
+  lastChatProvider = "zai";
+  return {
+    text,
+    provider: "zai",
+    model: "z-ai",
+    promptTokens: Math.ceil((system.length + user.length) / 4),
+    completionTokens: Math.ceil(text.length / 4),
+    durationMs: Date.now() - startedAt,
+  };
 }
 
 // ------------------------------------------------------------
@@ -594,6 +673,29 @@ export async function relayTranscribe(audioBase64: string, mime: string): Promis
   lastTranscriptionProvider = "zai";
   lastTranscriptionError = null;
   return { text, provider: "zai", durationMs: Date.now() - startedAt };
+}
+
+export interface TranscriptionMetaResult extends TranscriptionResult {
+  model: string;
+  estimatedDurationSec: number;
+}
+
+export async function relayTranscribeWithMeta(
+  audioBase64: string,
+  mime: string,
+): Promise<TranscriptionMetaResult> {
+  const buffer = Buffer.from(audioBase64, "base64");
+  const probed = isFfmpegAvailable() ? probeDurationSeconds(buffer) : null;
+  const estimatedDurationSec =
+    probed !== null && probed > 0
+      ? Math.round(probed * 10) / 10
+      : Math.max(2, Math.round((buffer.length / 8000) * 10) / 10);
+  const res = await relayTranscribe(audioBase64, mime);
+  return {
+    ...res,
+    model: res.provider === "groq" ? GROQ_TRANSCRIPTION_MODEL : "z-ai-asr",
+    estimatedDurationSec,
+  };
 }
 
 // ------------------------------------------------------------

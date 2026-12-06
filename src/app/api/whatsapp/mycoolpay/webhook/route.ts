@@ -11,6 +11,11 @@
 // ============================================================
 
 import { after } from "next/server";
+import {
+  confirmCommercePayment,
+  failCommercePayment,
+  refundCommercePayment,
+} from "@/lib/server/commerce/subscriptions";
 import { db } from "@/lib/server/db";
 import { formatZodError, getClientIp, jsonError, jsonOk } from "@/lib/server/http";
 import { consumeRateLimit } from "@/lib/server/rate-limit";
@@ -74,8 +79,37 @@ export async function POST(request: Request): Promise<Response> {
 
   const transaction = await db.wTransaction.findUnique({ where: { providerUuid: uuid } });
   if (!transaction) {
-    console.warn("[mycoolpay/webhook] transaction inconnue :", uuid);
-    return jsonOk({ ignored: true });
+    const comPayment = await db.comPayment.findUnique({ where: { providerTransactionId: uuid } });
+    if (!comPayment) {
+      console.warn("[mycoolpay/webhook] transaction inconnue :", uuid);
+      return jsonOk({ ignored: true });
+    }
+    const externalEventId = `mcp:${uuid}:${status}`;
+    if (status === "paid") {
+      const result = await confirmCommercePayment({
+        providerTransactionId: uuid,
+        provider: "mycoolpay",
+        externalEventId,
+        rawPayload: payload,
+      });
+      return jsonOk({ received: true, service: "commerce", status, result });
+    }
+    if (status === "refunded") {
+      const result = await refundCommercePayment({
+        providerTransactionId: uuid,
+        provider: "mycoolpay",
+        externalEventId,
+        rawPayload: payload,
+      });
+      return jsonOk({ received: true, service: "commerce", status, result });
+    }
+    const result = await failCommercePayment({
+      providerTransactionId: uuid,
+      provider: "mycoolpay",
+      externalEventId,
+      rawPayload: payload,
+    });
+    return jsonOk({ received: true, service: "commerce", status, result });
   }
 
   // Machine à états MONOTONE (audit 12-a S3) : refunded est TERMINAL —

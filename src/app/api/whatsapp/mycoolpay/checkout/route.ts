@@ -35,7 +35,30 @@ export async function GET(request: Request): Promise<Response> {
     include: { document: { select: { type: true, status: true } } },
   });
   if (!transaction) {
-    return jsonError("Transaction introuvable.", 404);
+    const comPayment = await db.comPayment.findUnique({
+      where: { providerTransactionId: tx },
+      include: { plan: { select: { code: true, name: true } } },
+    });
+    if (!comPayment) {
+      return jsonError("Transaction introuvable.", 404);
+    }
+    if (env("MYCOOLPAY_API_KEY") === "") {
+      return jsonOk({
+        simulation: true,
+        service: "commerce",
+        tx,
+        amount: comPayment.amount,
+        currency: comPayment.currency,
+        status: comPayment.status,
+        plan: comPayment.plan?.code ?? null,
+        confirmUrl: "/api/whatsapp/mycoolpay/webhook",
+      });
+    }
+    const base = env("MYCOOLPAY_API_BASE").replace(/\/+$/, "");
+    if (base === "" || !/^https?:\/\//i.test(base)) {
+      return jsonError("Passerelle de paiement mal configurée (MYCOOLPAY_API_BASE).", 500);
+    }
+    return NextResponse.redirect(`${base}/checkout/${tx}`, 302);
   }
 
   if (env("MYCOOLPAY_API_KEY") === "") {

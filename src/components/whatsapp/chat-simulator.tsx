@@ -164,6 +164,7 @@ function buildBotBubble(entry: WhatsAppTranscriptEntry): BotBubbleData {
     documentFilename: body.documentFilename,
     documentCaption: body.documentCaption,
     documentChars: body.documentChars,
+    documentUrl: body.documentUrl,
     paymentUrl: body.paymentUrl,
     paymentLabel: body.paymentLabel,
     paymentAmount: body.paymentAmount,
@@ -727,7 +728,25 @@ export function ChatSimulator({ onPhoneActive, onDashboardToken }: ChatSimulator
   const handleSimulatePayment = useCallback(
     async (tx: string) => {
       try {
-        await whatsappConfirmPayment(tx, "paid");
+        if (tx.toUpperCase().startsWith("PP-SIM-")) {
+          const res = await fetch("/api/payments/webhook", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              provider: "paypal",
+              event_type: "PAYMENT.CAPTURE.COMPLETED",
+              event_id: `sim_${tx}`,
+              transaction_id: tx,
+            }),
+          });
+          if (!res.ok) {
+            const err = await res.json().catch(() => ({ error: "Erreur PayPal sandbox." }));
+            throw new Error(err.error || "Erreur PayPal sandbox.");
+          }
+          toast.success("Paiement PayPal simulé ✅");
+        } else {
+          await whatsappConfirmPayment(tx, "paid");
+        }
         const targetPhone = phoneRef.current;
         if (targetPhone) {
           try {
@@ -757,9 +776,12 @@ export function ChatSimulator({ onPhoneActive, onDashboardToken }: ChatSimulator
     [onDashboardToken],
   );
 
-  /** Téléchargement du PDF : lit la réponse binaire, gère 402/404/409. */
-  const handleDownloadDocument = useCallback(async (tx: string, filename?: string) => {
-    const url = whatsappDocumentUrl(tx);
+  /** Téléchargement du document (PDF CV via tx ou export Commerce via URL directe). */
+  const handleDownloadDocument = useCallback(async (txOrUrl: string, filename?: string) => {
+    const url =
+      txOrUrl.startsWith("/") || txOrUrl.startsWith("http")
+        ? txOrUrl
+        : whatsappDocumentUrl(txOrUrl);
     try {
       const response = await fetch(url, { credentials: "same-origin" });
       if (!response.ok) {
@@ -767,12 +789,12 @@ export function ChatSimulator({ onPhoneActive, onDashboardToken }: ChatSimulator
           .json()
           .then((body: { error?: string }) => body.error)
           .catch(() => "");
-        toast.error("PDF indisponible", {
+        toast.error("Document indisponible", {
           description:
             message ||
             (response.status === 409
               ? "Le document est encore en génération — réessayez dans quelques secondes."
-              : "Le paiement de ce document n'est pas confirmé."),
+              : "Le document n'est pas encore disponible."),
         });
         return;
       }
@@ -1002,8 +1024,8 @@ export function ChatSimulator({ onPhoneActive, onDashboardToken }: ChatSimulator
       </section>
 
       <p className="mt-3 text-center text-xs text-muted-foreground">
-        Commandes du bot : « menu », « aide », « solde », « retirer », « supprimer mes données ».
-        Sur mobile, la fenêtre occupe 70 % de la hauteur de l'écran.
+        Commandes du bot : « menu », « menu commerce », « mon stock », « mon bilan », « abonnement », « aide », « solde ».
+        Sur mobile, la fenêtre occupe 70 % de la hauteur de l&apos;écran.
       </p>
     </div>
   );
