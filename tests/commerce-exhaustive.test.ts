@@ -66,6 +66,7 @@ const PHONE_OWNER_B = `2376903${RUN_TAG}`;
 const PHONE_SELLER = `2376904${RUN_TAG}`;
 const PHONE_MANAGER = `2376905${RUN_TAG}`;
 const PHONE_CV = `2376906${RUN_TAG}`;
+const PHONE_TAP = `2376907${RUN_TAG}`;
 const PROMO_CODE = `TEST20_${RUN_TAG}`;
 
 let ownerAId = "";
@@ -815,5 +816,61 @@ describe("Service 2 — Exhaustive Commerce, UX, RBAC, Subscriptions & Accountin
     });
     assert.equal(cvState?.step, "cv_template");
     assert.ok(cvGallery.some((m) => m.kind === "carousel" || m.kind === "list"));
+  });
+
+  it("Scenario 18: WhatsApp menu tap regression (truncated 20-char labels, emojis & numbered option 2)", async () => {
+    const phoneTrunc = `${PHONE_TAP}1`;
+    const phoneNum = `${PHONE_TAP}2`;
+    const phoneShort = `${PHONE_TAP}3`;
+
+    try {
+      // 1) Sending "menu" then Zernio 20-char truncated plain text "🏪 Gérer mon commerc" (no buttonId)
+      const menu1 = await processIncomingMessage(phoneTrunc, { kind: "text", text: "menu" }, `s18-1-${RUN_TAG}`);
+      const commerceOpt = menu1.flatMap((m) => m.listOptions ?? []).find((o) => o.id === "menu_commerce");
+      assert.ok(commerceOpt);
+      // Verify new concise label is strictly <= 20 UTF-16 code units
+      assert.ok(commerceOpt.label.length <= 20, `Label too long (${commerceOpt.label.length}): ${commerceOpt.label}`);
+
+      const tapTrunc = await processIncomingMessage(
+        phoneTrunc,
+        { kind: "text", text: "🏪 Gérer mon commerc" },
+        `s18-2-${RUN_TAG}`,
+      );
+      const stTrunc = await db.wConversationState.findFirst({ where: { user: { whatsappNumber: phoneTrunc } } });
+      assert.equal(stTrunc?.step, "com_onb_owner_name");
+      assert.match(tapTrunc[0]?.text ?? "", /prénom et nom/i);
+
+      // 2) Sending "menu" then concise label plain text "🏪 Gérer commerce" + emoji buttons in onboarding
+      await processIncomingMessage(phoneShort, { kind: "text", text: "menu" }, `s18-3-${RUN_TAG}`);
+      await processIncomingMessage(phoneShort, { kind: "text", text: "🏪 Gérer commerce" }, `s18-4-${RUN_TAG}`);
+      await processIncomingMessage(phoneShort, { kind: "text", text: "Koffi Mensah" }, `s18-5-${RUN_TAG}`);
+      await processIncomingMessage(phoneShort, { kind: "text", text: "Supermarché Koffi" }, `s18-6-${RUN_TAG}`);
+      await processIncomingMessage(phoneShort, { kind: "text", text: "Alimentation" }, `s18-7-${RUN_TAG}`);
+      await processIncomingMessage(phoneShort, { kind: "text", text: "Douala" }, `s18-8-${RUN_TAG}`);
+      await processIncomingMessage(phoneShort, { kind: "text", text: "❌ Non, continuer" }, `s18-9-${RUN_TAG}`);
+      await processIncomingMessage(phoneShort, { kind: "text", text: "⏭️ Passer" }, `s18-10-${RUN_TAG}`);
+      await processIncomingMessage(phoneShort, { kind: "text", text: "⏭️ Passer" }, `s18-11-${RUN_TAG}`);
+      await processIncomingMessage(phoneShort, { kind: "text", text: "⏭️ Passer" }, `s18-12-${RUN_TAG}`);
+      await processIncomingMessage(phoneShort, { kind: "text", text: "⏭️ Passer" }, `s18-13-${RUN_TAG}`);
+      await processIncomingMessage(phoneShort, { kind: "text", text: "⏭️ Passer" }, `s18-14-${RUN_TAG}`);
+      const stShortDone = await db.wConversationState.findFirst({ where: { user: { whatsappNumber: phoneShort } } });
+      assert.equal(stShortDone?.step, "com_home");
+
+      // Tap Commerce sub-option by plain text emoji label without listId
+      const tapSale = await processIncomingMessage(
+        phoneShort,
+        { kind: "text", text: "💰 Nouvelle vente" },
+        `s18-15-${RUN_TAG}`,
+      );
+      assert.match(tapSale[0]?.text ?? "", /Nouvelle vente/i);
+
+      // 3) Numbered reply "2" from welcome menu enters Commerce
+      await processIncomingMessage(phoneNum, { kind: "text", text: "menu" }, `s18-16-${RUN_TAG}`);
+      await processIncomingMessage(phoneNum, { kind: "text", text: "2" }, `s18-17-${RUN_TAG}`);
+      const stNum = await db.wConversationState.findFirst({ where: { user: { whatsappNumber: phoneNum } } });
+      assert.equal(stNum?.step, "com_onb_owner_name");
+    } finally {
+      await db.wUser.deleteMany({ where: { whatsappNumber: { in: [phoneTrunc, phoneNum, phoneShort] } } }).catch(() => {});
+    }
   });
 });

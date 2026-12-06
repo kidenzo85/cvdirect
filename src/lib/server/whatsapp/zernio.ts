@@ -945,7 +945,11 @@ export async function parseZernioWebhook(payload: unknown): Promise<ParsedZernio
     //    kinds "button" (buttonId) et "list_reply" (listId) → tap bouton,
     //    avec le libellé tapé en texte.
     const metadata = asRecord(message.metadata);
-    const interactiveId = str(metadata?.interactiveId);
+    const interactiveId =
+      str(metadata?.interactiveId) ||
+      str(metadata?.quickReplyPayload) ||
+      str(metadata?.buttonPayload) ||
+      str(metadata?.payload);
     if (interactiveId !== "") {
       const tap: WInMessage = { kind: "button", buttonId: interactiveId };
       if (text !== "") tap.text = text;

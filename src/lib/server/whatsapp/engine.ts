@@ -1079,6 +1079,8 @@ function buttonLabelMap(lang: BotLang): Map<string, string> {
         if (label !== "") {
           const norm = keyNorm(label);
           if (norm !== "") cache.set(norm, entry.id);
+          const norm20 = keyNorm(label.slice(0, 20));
+          if (norm20 !== "" && !cache.has(norm20)) cache.set(norm20, entry.id);
         }
       }
     }
@@ -2600,11 +2602,17 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
   const step = input.step;
   const text = (message.text ?? "").trim();
   const flat = deaccentLower(text);
+  const bare = keyNorm(text);
   const action = actionOf(message, lang);
   const inCommerceStep = step.startsWith("com_");
 
   // ---- Commandes globales (n'importe quelle étape) ----
-  if (action === BUTTONS.menuHelp) {
+  if (
+    action === BUTTONS.menuHelp ||
+    bare === "aide et assistance" ||
+    bare === "aide support" ||
+    (step === "welcome" && bare === "7")
+  ) {
     return {
       step: "welcome",
       context,
@@ -2641,7 +2649,8 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
     flat === "referral" ||
     flat === "referrals" ||
     flat === "affiliate" ||
-    action === BUTTONS.menuAffiliation
+    action === BUTTONS.menuAffiliation ||
+    (step === "welcome" && bare === "6")
   ) {
     return { step, context, messages: await affiliateCardMessages(user, settings, lang) };
   }
@@ -2665,6 +2674,8 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
   // Commande « abonnement » / « forfait » : contextuelle (Commerce ou CV/Pack).
   if (
     action === BUTTONS.menuSubscription ||
+    (step === "welcome" && bare === "5") ||
+    bare === "mon abonnement" ||
     flat === "abonnement" ||
     flat === "abonnements" ||
     flat === "forfait" ||
@@ -2674,7 +2685,7 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
     flat === "assinatura" ||
     flat === "abbonamento"
   ) {
-    if (inCommerceStep || action === BUTTONS.menuSubscription) {
+    if (inCommerceStep || action === BUTTONS.menuSubscription || bare === "mon abonnement" || (step === "welcome" && bare === "5")) {
       const enrolled = await isUserEnrolledInCommerce(user.id);
       if (enrolled) {
         return runCommerceDispatch(
@@ -2729,11 +2740,17 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
   // ---- Service n°2 : Gestion commerciale intelligente ----
   if (
     action === BUTTONS.menuCommerce ||
-    flat === "menu commerce" ||
-    flat === "gerer mon commerce" ||
-    flat === "mon commerce" ||
-    flat === "ouvrir ma boutique" ||
-    flat === "creer ma boutique"
+    bare === "menu commerce" ||
+    bare === "gerer commerce" ||
+    bare === "gerer mon commerce" ||
+    bare === "gerer mon commerc" ||
+    bare === "mon commerce" ||
+    bare === "ouvrir ma boutique" ||
+    bare === "creer ma boutique" ||
+    bare === "my business" ||
+    bare === "manage my business" ||
+    bare === "manage my busines" ||
+    (step === "welcome" && bare === "2")
   ) {
     return runCommerceDispatch(
       input,
@@ -2749,7 +2766,7 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
   if (step === "welcome") {
     // ORDRE CRITIQUE (Task 34-c2) : le pack AVANT le CV — « cv + lettre »
     // matcherait sinon la branche CV ci-dessous (test /(^|\s)cv(\s|$)/).
-    if (action === BUTTONS.menuPack || isPackChoiceText(flat)) {
+    if (action === BUTTONS.menuPack || isPackChoiceText(flat) || bare === "4") {
       context.docType = "pack";
       return {
         step: "cv_template",
@@ -2760,11 +2777,11 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
         ],
       };
     }
-    if (action === BUTTONS.menuCv || /(^|\s)cv(\s|$)|curriculum/.test(flat)) {
+    if (action === BUTTONS.menuCv || /(^|\s)cv(\s|$)|curriculum/.test(flat) || bare === "1") {
       context.docType = "cv";
       return { step: "cv_template", context, messages: await templateGalleryMessages("cv", lang) };
     }
-    if (action === BUTTONS.menuLetter || flat.includes("lettre") || flat.includes("motivation") || flat.includes("letter") || flat.includes("carta") || flat.includes("anschreiben")) {
+    if (action === BUTTONS.menuLetter || flat.includes("lettre") || flat.includes("motivation") || flat.includes("letter") || flat.includes("carta") || flat.includes("anschreiben") || bare === "3") {
       context.docType = "lettre";
       // Task 39 — lettre universelle unique : UN seul modèle actif →
       // pas de galerie (aucun choix à faire) : modèle présélectionné.

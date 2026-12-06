@@ -199,40 +199,58 @@ function listMsg(
   };
 }
 
+function keyNormCom(text: string): string {
+  return deaccentLower(text)
+    .replace(/['’`´]/g, "")
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function isSkip(flat: string, action?: string): boolean {
+  const bare = keyNormCom(flat);
   return (
     action === COM_BUTTONS.skip ||
     action === "skip_step" ||
     flat === "passer" ||
-    flat === "skip" ||
-    flat === "ignorer" ||
-    flat === "plus tard" ||
-    flat === "non renseigne"
+    bare === "passer" ||
+    bare === "skip" ||
+    bare === "ignorer" ||
+    bare === "plus tard" ||
+    bare === "non renseigne"
   );
 }
 
 function isYes(flat: string, action?: string): boolean {
+  const bare = keyNormCom(flat);
   return (
     action === COM_BUTTONS.yes ||
     action === COM_BUTTONS.confirm ||
     flat === "oui" ||
-    flat === "yes" ||
-    flat === "ok" ||
-    flat === "confirmer" ||
-    flat === "valider" ||
-    flat === "d'accord" ||
-    flat === "c'est bon"
+    bare === "oui" ||
+    bare === "yes" ||
+    bare === "ok" ||
+    bare === "confirmer" ||
+    bare === "valider" ||
+    bare === "importer" ||
+    bare === "tout valider" ||
+    bare === "daccord" ||
+    bare === "cest bon"
   );
 }
 
 function isNo(flat: string, action?: string): boolean {
+  const bare = keyNormCom(flat);
   return (
     action === COM_BUTTONS.no ||
     action === COM_BUTTONS.cancel ||
     flat === "non" ||
-    flat === "no" ||
-    flat === "annuler" ||
-    flat === "cancel"
+    bare === "non" ||
+    bare === "no" ||
+    bare === "non continuer" ||
+    bare === "annuler" ||
+    bare === "cancel" ||
+    bare === "recommencer"
   );
 }
 
@@ -302,9 +320,9 @@ function formatCommerceMenu(ctx: UserCommerceContext): WOutMessage[] {
 
   if (store.role === "seller") {
     const sellerOpts = [
-      { id: COM_BUTTONS.sale, label: "💰 Enregistrer une vente", description: "Vente rapide ou à crédit" },
-      { id: COM_BUTTONS.stock, label: "📦 Voir les produits", description: "Prix et quantités disponibles" },
-      { id: COM_BUTTONS.debts, label: "💵 Encaisser une dette", description: "Règlement d'un client" },
+      { id: COM_BUTTONS.sale, label: "💰 Nouvelle vente", description: "Vente rapide ou à crédit" },
+      { id: COM_BUTTONS.stock, label: "📦 Stock & Produits", description: "Prix et quantités disponibles" },
+      { id: COM_BUTTONS.debts, label: "💵 Encaisser dette", description: "Règlement d'un client" },
       ...(ctx.accessibleStores.length > 1
         ? [{ id: COM_BUTTONS.switchStore, label: "🔄 Changer boutique", description: "Passer sur un autre point" }]
         : []),
@@ -319,14 +337,14 @@ function formatCommerceMenu(ctx: UserCommerceContext): WOutMessage[] {
   }
 
   const options = [
-    { id: COM_BUTTONS.sale, label: "💰 Enregistrer une vente", description: "Espèces, Mobile Money ou crédit" },
-    { id: COM_BUTTONS.stock, label: "📦 Gérer le stock", description: "Produits, alertes, inventaire, transfert" },
-    { id: COM_BUTTONS.purchases, label: "🚚 Achats & Fournisseurs", description: "Approvisionnements et dettes" },
-    { id: COM_BUTTONS.cash, label: "💵 Caisse & Trésorerie", description: "Solde, ouverture/fermeture, virements" },
-    { id: COM_BUTTONS.expenses, label: "🧾 Dépenses & Retraits", description: "Loyer, transport, électricité, retraits" },
+    { id: COM_BUTTONS.sale, label: "💰 Nouvelle vente", description: "Espèces, Mobile Money ou crédit" },
+    { id: COM_BUTTONS.stock, label: "📦 Stock & Produits", description: "Produits, alertes, inventaire, transfert" },
+    { id: COM_BUTTONS.purchases, label: "🚚 Achats", description: "Approvisionnements et fournisseurs" },
+    { id: COM_BUTTONS.cash, label: "💵 Caisse", description: "Solde, ouverture/fermeture, virements" },
+    { id: COM_BUTTONS.expenses, label: "🧾 Dépenses", description: "Loyer, transport, électricité, retraits" },
     { id: COM_BUTTONS.debts, label: "👥 Clients & Dettes", description: "Créances, paiements, relances" },
-    { id: COM_BUTTONS.reports, label: "📊 Mes performances", description: "Bilans, bénéfices, PDF & Excel" },
-    { id: COM_BUTTONS.team, label: "🧑‍💼 Vendeurs & Équipe", description: "Ajouter un vendeur, performances" },
+    { id: COM_BUTTONS.reports, label: "📊 Mes bilans", description: "Rapports, bénéfices, PDF & Excel" },
+    { id: COM_BUTTONS.team, label: "👥 Équipe & Vendeurs", description: "Ajouter un vendeur, performances" },
     { id: COM_BUTTONS.stores, label: "🏬 Mes boutiques", description: `${ctx.accessibleStores.length} point(s) de vente` },
     { id: COM_BUTTONS.sub, label: "💳 Mon abonnement", description: "Forfait, renouvellement, options" },
   ];
@@ -2820,12 +2838,113 @@ async function executeParsedIntent(
   }
 }
 
+function resolveCommerceActionByText(
+  text: string,
+  step: string,
+  isSeller: boolean,
+): string | undefined {
+  const bare = keyNormCom(text);
+  if (!bare) return undefined;
+
+  if (step === "com_home") {
+    const numMap = isSeller
+      ? {
+          "1": COM_BUTTONS.sale,
+          "2": COM_BUTTONS.stock,
+          "3": COM_BUTTONS.debts,
+          "4": COM_BUTTONS.switchStore,
+        }
+      : {
+          "1": COM_BUTTONS.sale,
+          "2": COM_BUTTONS.stock,
+          "3": COM_BUTTONS.purchases,
+          "4": COM_BUTTONS.cash,
+          "5": COM_BUTTONS.expenses,
+          "6": COM_BUTTONS.debts,
+          "7": COM_BUTTONS.reports,
+          "8": COM_BUTTONS.team,
+          "9": COM_BUTTONS.stores,
+          "10": COM_BUTTONS.sub,
+        };
+    if (bare in numMap) return numMap[bare as keyof typeof numMap];
+  }
+
+  const labelMap: Record<string, string> = {
+    "menu commerce": COM_BUTTONS.home,
+    retour: COM_BUTTONS.home,
+    "nouvelle vente": COM_BUTTONS.sale,
+    "autre vente": COM_BUTTONS.sale,
+    "enregistrer une vente": COM_BUTTONS.sale,
+    "enregistrer une ven": COM_BUTTONS.sale,
+    "stock produits": COM_BUTTONS.stock,
+    "gerer le stock": COM_BUTTONS.stock,
+    "voir les produits": COM_BUTTONS.stock,
+    "voir les produit": COM_BUTTONS.stock,
+    achats: COM_BUTTONS.purchases,
+    "achats fournisseurs": COM_BUTTONS.purchases,
+    "achats fournisseur": COM_BUTTONS.purchases,
+    caisse: COM_BUTTONS.cash,
+    "caisse tresorerie": COM_BUTTONS.cash,
+    "caisse tresoreri": COM_BUTTONS.cash,
+    depenses: COM_BUTTONS.expenses,
+    "depenses retraits": COM_BUTTONS.expenses,
+    "depenses retrait": COM_BUTTONS.expenses,
+    "retrait perso": COM_BUTTONS.withdrawal,
+    "clients dettes": COM_BUTTONS.debts,
+    "clients dette": COM_BUTTONS.debts,
+    "encaisser dette": COM_BUTTONS.debtPay,
+    "encaisser une dette": COM_BUTTONS.debtPay,
+    "encaisser une dett": COM_BUTTONS.debtPay,
+    "mes bilans": COM_BUTTONS.reports,
+    "mes performances": COM_BUTTONS.reports,
+    "mes performance": COM_BUTTONS.reports,
+    "equipe vendeurs": COM_BUTTONS.team,
+    "vendeurs equipe": COM_BUTTONS.team,
+    "vendeurs equip": COM_BUTTONS.team,
+    "mes boutiques": COM_BUTTONS.stores,
+    "changer boutique": COM_BUTTONS.switchStore,
+    "mon abonnement": COM_BUTTONS.sub,
+    "aujourd hui": COM_BUTTONS.reportToday,
+    aujourdhui: COM_BUTTONS.reportToday,
+    "bilan d aujourdhui": COM_BUTTONS.reportToday,
+    "bilan daujourdhui": COM_BUTTONS.reportToday,
+    "bilan daujourdhu": COM_BUTTONS.reportToday,
+    "cette semaine": COM_BUTTONS.reportWeek,
+    "bilan de la semaine": COM_BUTTONS.reportWeek,
+    "bilan de la semain": COM_BUTTONS.reportWeek,
+    "ce mois ci": COM_BUTTONS.reportMonth,
+    "bilan du mois": COM_BUTTONS.reportMonth,
+    "toutes boutiques": COM_BUTTONS.reportConsolidated,
+    "toutes mes boutiques": COM_BUTTONS.reportConsolidated,
+    "toutes mes boutiqu": COM_BUTTONS.reportConsolidated,
+    "conseils ia": COM_BUTTONS.reportInsights,
+    "conseils ia previsions": COM_BUTTONS.reportInsights,
+    "conseils ia previs": COM_BUTTONS.reportInsights,
+    comptabilite: COM_BUTTONS.reportAccounting,
+    "comptabilite de gestion": COM_BUTTONS.reportAccounting,
+    "comptabilite de ge": COM_BUTTONS.reportAccounting,
+    "bilan pdf": COM_BUTTONS.exportPdf,
+    "telecharger bilan pdf": COM_BUTTONS.exportPdf,
+    "telecharger bilan": COM_BUTTONS.exportPdf,
+    "export excel": COM_BUTTONS.exportExcel,
+    "telecharger excel": COM_BUTTONS.exportExcel,
+    "telecharger exce": COM_BUTTONS.exportExcel,
+    "recu pdf": COM_BUTTONS.receiptLast,
+    "mobile money": COM_BUTTONS.subMyCoolPay,
+    paypal: COM_BUTTONS.subPayPal,
+    "un par un": COM_BUTTONS.catChat,
+    "liste photo": COM_BUTTONS.catImport,
+  };
+
+  return labelMap[bare];
+}
+
 export async function handleCommerceMessage(
   input: CommerceDispatchInput,
 ): Promise<CommerceDispatchOutput> {
   const comCtx: CommerceSessionContext = { ...(input.commerceContext ?? {}) };
   const flat = deaccentLower(input.text);
-  const action = input.action;
+  let action = input.action;
 
   try {
     // 1. Étapes d'onboarding en cours
@@ -2853,6 +2972,9 @@ export async function handleCommerceMessage(
     const store = ctx.activeStore;
     comCtx.activeBusinessId = store.businessId;
     comCtx.activeStoreId = store.storeId;
+    if (!action && !comCtx.pendingOp) {
+      action = resolveCommerceActionByText(input.text, input.step, store.role === "seller");
+    }
 
     // 3. Commande « menu commerce » remet à zéro une opération en attente
     if (action === COM_BUTTONS.home || action === COM_BUTTONS.menuCommerce || flat === "menu commerce" || flat === "retour") {
@@ -3063,15 +3185,15 @@ export async function handleCommerceMessage(
         step: "com_home",
         commerceContext: comCtx,
         messages: [
-          listMsg("Quel rapport souhaitez-vous consulter ?", "Mes Performances", [
-            { id: COM_BUTTONS.reportToday, label: "📅 Bilan d'aujourd'hui", description: "Ventes, caisse et bénéfice du jour" },
-            { id: COM_BUTTONS.reportWeek, label: "📆 Bilan de la semaine", description: "Performances hebdomadaires" },
-            { id: COM_BUTTONS.reportMonth, label: "🗓️ Bilan du mois", description: "Résultat mensuel complet" },
-            { id: COM_BUTTONS.reportConsolidated, label: "🌐 Toutes mes boutiques", description: "Vue consolidée multi-boutiques" },
-            { id: COM_BUTTONS.reportInsights, label: "🤖 Conseils IA & Prévisions", description: "Anomalies, rentabilité, tendances" },
-            { id: COM_BUTTONS.reportAccounting, label: "📒 Comptabilité de gestion", description: "Balance, compte de résultat, bilan" },
-            { id: COM_BUTTONS.exportPdf, label: "📄 Télécharger Bilan PDF", description: "Rapport synthétique prêt à partager" },
-            { id: COM_BUTTONS.exportExcel, label: "📊 Télécharger Excel", description: "Ventes, stock, dettes, compta (.xlsx)" },
+          listMsg("Quel rapport souhaitez-vous consulter ?", "Mes Bilans", [
+            { id: COM_BUTTONS.reportToday, label: "📅 Aujourd'hui", description: "Ventes, caisse et bénéfice du jour" },
+            { id: COM_BUTTONS.reportWeek, label: "📆 Cette semaine", description: "Performances hebdomadaires" },
+            { id: COM_BUTTONS.reportMonth, label: "🗓️ Ce mois-ci", description: "Résultat mensuel complet" },
+            { id: COM_BUTTONS.reportConsolidated, label: "🌐 Toutes boutiques", description: "Vue consolidée multi-boutiques" },
+            { id: COM_BUTTONS.reportInsights, label: "🤖 Conseils IA", description: "Anomalies, rentabilité, tendances" },
+            { id: COM_BUTTONS.reportAccounting, label: "📒 Comptabilité", description: "Balance, compte de résultat, bilan" },
+            { id: COM_BUTTONS.exportPdf, label: "📄 Bilan PDF", description: "Rapport synthétique prêt à partager" },
+            { id: COM_BUTTONS.exportExcel, label: "📊 Export Excel", description: "Ventes, stock, dettes, compta (.xlsx)" },
           ]),
         ],
       };
