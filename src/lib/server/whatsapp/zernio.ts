@@ -1452,9 +1452,9 @@ export function verifyWebhookSignature(payload: string, signature: string | null
   }
 }
 
-/** Vérifie la signature du webhook My-CoolPay (X-Signature, HMAC-SHA256 hex). */
+/** Vérifie la signature du webhook My-CoolPay legacy/simulation (X-Signature, HMAC-SHA256 hex). */
 export function verifyPaymentSignature(payload: string, signature: string | null): boolean {
-  const secret = env("MYCOOLPAY_API_KEY");
+  const secret = env("MYCOOLPAY_PRIVATE_KEY") || env("MYCOOLPAY_API_KEY");
   if (secret === "") return true; // mode simulation
   if (!signature) return false;
   const received = signature.trim().toLowerCase().replace(/^sha256=/, "");

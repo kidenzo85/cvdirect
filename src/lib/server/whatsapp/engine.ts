@@ -72,12 +72,14 @@ import {
   type BotMessageKey,
 } from "./i18n";
 
+import { resolvePublicBaseUrl } from "@/lib/server/services/mycoolpay";
+
 // ------------------------------------------------------------
 // Constantes & bornes
 // ------------------------------------------------------------
 
 const W_BUSINESS_NUMBER = (process.env.W_BUSINESS_NUMBER ?? "237600000000").replace(/\D/g, "");
-const W_PUBLIC_BASE_URL = (process.env.W_PUBLIC_BASE_URL ?? "").replace(/\/+$/, "");
+const W_PUBLIC_BASE_URL = resolvePublicBaseUrl();
 const CONTEXT_MAX_CHARS = 200_000;
 const RATE_LIMIT_PER_MINUTE = 60;
 

@@ -9,6 +9,7 @@
 import { randomUUID } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/server/db";
+import { resolvePublicBaseUrl } from "@/lib/server/services/mycoolpay";
 import { createPayPalOrder } from "@/lib/server/services/paypal";
 import { writeAuditLog } from "./audit";
 import { ensureDefaultPlans } from "./bootstrap";
@@ -253,7 +254,7 @@ export async function createSubscriptionCheckout(params: {
     orderBy: { createdAt: "desc" },
   });
 
-  const baseUrl = (params.publicBaseUrl || process.env.W_PUBLIC_BASE_URL || "").replace(/\/+$/, "");
+  const baseUrl = (params.publicBaseUrl || resolvePublicBaseUrl()).replace(/\/+$/, "");
 
   if (params.provider === "paypal") {
     const usdAmount =

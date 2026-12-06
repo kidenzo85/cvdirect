@@ -6,6 +6,12 @@ import {
 } from "@/lib/server/commerce/subscriptions";
 import { getClientIp, jsonError, jsonOk } from "@/lib/server/http";
 import { consumeRateLimit } from "@/lib/server/rate-limit";
+import {
+  getMyCoolPayPrivateKey,
+  isMyCoolPayConfigured,
+  parseMyCoolPayNativeCallback,
+  verifyMyCoolPayCallbackSignature,
+} from "@/lib/server/services/mycoolpay";
 import { isPayPalConfigured, verifyPayPalWebhookSignature } from "@/lib/server/services/paypal";
 import { readRawBody } from "@/lib/server/whatsapp/request";
 import { verifyPaymentSignature } from "@/lib/server/whatsapp/zernio";
@@ -119,14 +125,47 @@ export async function POST(request: Request): Promise<Response> {
       return jsonOk({ received: true, provider: "paypal", status: "failed", result });
     }
 
-    // My-CoolPay Commerce webhook
+    // My-CoolPay Commerce webhook (natif ou simulation)
+    const hasRealKeys = isMyCoolPayConfigured() || getMyCoolPayPrivateKey() !== "";
     if (
       process.env.NODE_ENV === "production" &&
-      env("MYCOOLPAY_API_KEY") === "" &&
+      !hasRealKeys &&
       env("WA_SIMULATION_ALLOWED") !== "1"
     ) {
       return jsonError("My-CoolPay non configuré en production.", 403);
     }
+
+    const nativeCb = parseMyCoolPayNativeCallback(body);
+    if (nativeCb) {
+      if (hasRealKeys && !verifyMyCoolPayCallbackSignature(nativeCb)) {
+        return new Response("KO", { status: 401, headers: { "Content-Type": "text/plain; charset=utf-8" } });
+      }
+      if (nativeCb.transactionType === "PAYOUT") {
+        return new Response("OK", { status: 200, headers: { "Content-Type": "text/plain; charset=utf-8" } });
+      }
+      const txId = nativeCb.baseTxUuid;
+      if (!txId) {
+        return new Response("KO", { status: 400, headers: { "Content-Type": "text/plain; charset=utf-8" } });
+      }
+      const eventId = `mcp:${nativeCb.transactionRef || txId}:${nativeCb.transactionStatus}`;
+      if (nativeCb.mappedStatus === "paid") {
+        await confirmCommercePayment({
+          providerTransactionId: txId,
+          provider: "mycoolpay",
+          externalEventId: eventId,
+          rawPayload: body,
+        });
+      } else {
+        await failCommercePayment({
+          providerTransactionId: txId,
+          provider: "mycoolpay",
+          externalEventId: eventId,
+          rawPayload: body,
+        });
+      }
+      return new Response("OK", { status: 200, headers: { "Content-Type": "text/plain; charset=utf-8" } });
+    }
+
     const sig = request.headers.get("x-signature");
     if (!verifyPaymentSignature(raw, sig)) {
       return jsonError("Signature My-CoolPay invalide.", 401);
