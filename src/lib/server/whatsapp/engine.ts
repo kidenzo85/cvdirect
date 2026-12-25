@@ -114,11 +114,16 @@ export const BUTTONS = {
   modeFill: "mode_fill",
   modePhoto: "mode_photo",
   modeVoice: "mode_voice",
+  modeStep: "mode_step",
   cvPhotoAdd: "cv_photo_add",
   cvPhotoSkip: "cv_photo_skip",
   cvPhotoReplace: "cv_photo_replace",
   cvConfirmOk: "cv_confirm_ok",
   cvConfirmEdit: "cv_confirm_edit",
+  cvEditInfo: "cv_edit_info",
+  cvEditTemplate: "cv_edit_template",
+  cvEditPhoto: "cv_edit_photo",
+  cvEditBack: "cv_edit_back",
   expAdd: "exp_add",
   expDone: "exp_done",
   previewGetPdf: "preview_get_pdf",
@@ -127,13 +132,14 @@ export const BUTTONS = {
   ltToneProfessionnel: "lt_tone_professionnel",
   ltToneEnthousiaste: "lt_tone_enthousiaste",
   ltToneDirect: "lt_tone_direct",
-  // Task 39 : bouton « Passer » générique — chaque étape libre du
-  // parcours CV/lettre offre une option CLIQUABLE (prompt 2-3 mots
-  // + ⏭️ Passer), en plus des mots-clés skip historiques.
+  // Bouton « Passer » générique
   skipStep: "skip_step",
+  retryGen: "retry_gen",
   ltValidate: "lt_validate",
   ltAdjustTone: "lt_adjust_tone",
   ltRegenerate: "lt_regenerate",
+  ltEditContent: "lt_edit_content",
+  ltEditJob: "lt_edit_job",
   deValidate: "de_validate",
   deAdjustTone: "de_adjust_tone",
   deRegenerate: "de_regenerate",
@@ -178,13 +184,25 @@ function digitsCount(text: string): number {
   return (text.match(/\d/g) ?? []).length;
 }
 
-/** Parse le bloc d'identité (nom / profession / email / téléphone / ville). */
+/** Parse le bloc d'identité (nom / profession / email / téléphone / ville).
+ *  Accepte aussi une ligne unique séparée par virgule, point-virgule, | ou ·. */
 function parseIdentityBlock(text: string): { name: string; jobTitle: string; email: string; phone: string; city: string } {
-  const lines = text
+  const rawLines = text
     .split("\n")
     .map((line) => line.trim())
-    .filter((line) => line !== "")
-    .slice(0, 6);
+    .filter((line) => line !== "");
+  const expanded: string[] = [];
+  for (const line of rawLines) {
+    if (rawLines.length === 1 && /[,;|·]/.test(line)) {
+      for (const part of line.split(/[,;|·]+/)) {
+        const clean = part.trim();
+        if (clean !== "") expanded.push(clean);
+      }
+    } else {
+      expanded.push(line);
+    }
+  }
+  const lines = expanded.slice(0, 6);
 
   let email = "";
   let phone = "";
@@ -211,7 +229,8 @@ function parseIdentityBlock(text: string): { name: string; jobTitle: string; ema
   };
 }
 
-/** Parse un bloc d'expérience (poste / entreprise / ville / dates / réalisations). */
+/** Parse un bloc d'expérience (poste / entreprise / ville / dates / réalisations).
+ *  Supporte aussi une ligne unique (« Comptable chez FIDU 2021-2024 »). */
 function parseExperienceBlock(text: string): Experience | null {
   const lines = text
     .split("\n")
@@ -246,13 +265,20 @@ function parseExperienceBlock(text: string): Experience | null {
 
   if (structural.length === 0) return null;
 
-  const position = cap(structural[0], 120);
-  const company = structural.length >= 2 ? cap(structural[1], 120) : "";
-  const cityCandidate = structural.length >= 3 ? cap(structural[2], 60) : "";
+  let parts = structural;
+  if (structural.length === 1) {
+    const single = structural[0];
+    const split = single.split(/\s+(?:chez|at)\s+|\s+[–—-]\s+|,\s*/i).map((s) => s.trim()).filter(Boolean);
+    if (split.length >= 2) parts = split;
+  }
+
+  const position = cap(parts[0], 120);
+  const company = parts.length >= 2 ? cap(parts[1], 120) : "";
+  const cityCandidate = parts.length >= 3 ? cap(parts[2], 60) : "";
   const city = cityCandidate !== "" && digitsCount(cityCandidate) === 0 && cityCandidate.length <= 40 ? cityCandidate : "";
   const descriptionStart = city !== "" ? 3 : 2;
-  const description = structural
-    .slice(Math.min(descriptionStart, structural.length))
+  const description = parts
+    .slice(Math.min(descriptionStart, parts.length))
     .join("\n")
     .slice(0, 1500);
 
@@ -269,7 +295,8 @@ function parseExperienceBlock(text: string): Experience | null {
   };
 }
 
-/** Parse un bloc de formation (diplôme / école / ville / années). */
+/** Parse un bloc de formation (diplôme / école / ville / années).
+ *  Supporte aussi une ligne unique (« Licence Gestion - UDs 2020 »). */
 function parseEducationBlock(text: string): Education | null {
   const lines = text
     .split("\n")
@@ -297,11 +324,18 @@ function parseEducationBlock(text: string): Education | null {
   }
   if (structural.length === 0) return null;
 
-  const degree = cap(structural[0], 120);
-  const school = structural.length >= 2 ? cap(structural[1], 120) : "";
-  const cityCandidate = structural.length >= 3 ? cap(structural[2], 60) : "";
+  let parts = structural;
+  if (structural.length === 1) {
+    const single = structural[0];
+    const split = single.split(/\s+(?:à|a|at)\s+|\s+[–—-]\s+|,\s*/i).map((s) => s.trim()).filter(Boolean);
+    if (split.length >= 2) parts = split;
+  }
+
+  const degree = cap(parts[0], 120);
+  const school = parts.length >= 2 ? cap(parts[1], 120) : "";
+  const cityCandidate = parts.length >= 3 ? cap(parts[2], 60) : "";
   const city = cityCandidate !== "" && digitsCount(cityCandidate) === 0 && cityCandidate.length <= 40 ? cityCandidate : "";
-  const description = structural
+  const description = parts
     .slice(city !== "" ? 3 : 2)
     .join("\n")
     .slice(0, 800);
@@ -447,6 +481,10 @@ interface EngineContext {
   draftDocId?: string;
   upsellShown?: boolean;
   lastTxUuid?: string;
+  /** Sous-étape du paiement : aperçu, choix formule, ou lien généré. */
+  payStage?: "preview" | "tariffs" | "checkout";
+  /** Origine d'une édition CV : écran de confirmation ou aperçu généré. */
+  editOrigin?: "confirm" | "preview";
   letter?: {
     jobTitle?: string;
     company?: string;
@@ -454,9 +492,7 @@ interface EngineContext {
     tone?: LetterTone;
     template?: string;
     draft?: LetterDraft;
-    /** Task 39 — lettre universelle : coordonnées du rédacteur
-     *  (étape lt_contact) pour un bloc expéditeur COMPLET même sans
-     *  CV préalable (nom, email, téléphone, ville). */
+    /** Coordonnées du rédacteur (étape lt_contact). */
     contact?: {
       name?: string;
       email?: string;
@@ -547,6 +583,8 @@ export function readContext(raw: Prisma.JsonValue): EngineContext {
   if (typeof value.lastDocId === "string") context.lastDocId = value.lastDocId;
   if (typeof value.draftDocId === "string") context.draftDocId = value.draftDocId;
   if (typeof value.lastTxUuid === "string") context.lastTxUuid = value.lastTxUuid;
+  if (value.payStage === "preview" || value.payStage === "tariffs" || value.payStage === "checkout") context.payStage = value.payStage;
+  if (value.editOrigin === "confirm" || value.editOrigin === "preview") context.editOrigin = value.editOrigin;
   if (value.upsellShown === true) context.upsellShown = true;
 
   const cv = value.cv;
@@ -588,12 +626,24 @@ export function readContext(raw: Prisma.JsonValue): EngineContext {
   const letter = value.letter;
   if (letter !== null && typeof letter === "object" && !Array.isArray(letter)) {
     const l = letter as Record<string, unknown>;
+    const contactRaw = l.contact;
+    const contact =
+      contactRaw !== null && typeof contactRaw === "object" && !Array.isArray(contactRaw)
+        ? {
+            name: readString((contactRaw as Record<string, unknown>).name),
+            email: readString((contactRaw as Record<string, unknown>).email),
+            phone: readString((contactRaw as Record<string, unknown>).phone),
+            address: readString((contactRaw as Record<string, unknown>).address),
+            city: readString((contactRaw as Record<string, unknown>).city),
+          }
+        : undefined;
     context.letter = {
       jobTitle: readString(l.jobTitle),
       company: readString(l.company),
       offer: readString(l.offer),
       tone: l.tone === "professionnel" || l.tone === "enthousiaste" || l.tone === "direct" ? l.tone : undefined,
       template: readString(l.template),
+      contact,
       draft:
         l.draft !== null && typeof l.draft === "object" && !Array.isArray(l.draft)
           ? {
@@ -1043,6 +1093,7 @@ const BUTTON_LABELS_BY_ID: ReadonlyArray<{ id: string; keys: readonly BotMessage
   { id: BUTTONS.modeFill, keys: ["cvMode.btn.fill"] },
   { id: BUTTONS.modePhoto, keys: ["cvMode.btn.photo"] },
   { id: BUTTONS.modeVoice, keys: ["cvMode.btn.voice"] },
+  { id: BUTTONS.modeStep, keys: ["cvMode.btn.step"] },
   { id: BUTTONS.cvPhotoAdd, keys: ["cvPhoto.btn.add"] },
   { id: BUTTONS.cvPhotoSkip, keys: ["cvPhoto.btn.skip"] },
   { id: BUTTONS.cvPhotoReplace, keys: ["cvPhoto.btn.another"] },
@@ -1051,11 +1102,18 @@ const BUTTON_LABELS_BY_ID: ReadonlyArray<{ id: string; keys: readonly BotMessage
   { id: BUTTONS.previewCancel, keys: ["preview.btn.cancel"] },
   { id: BUTTONS.cvConfirmOk, keys: ["cvConfirm.btn.ok"] },
   { id: BUTTONS.cvConfirmEdit, keys: ["cvConfirm.btn.edit"] },
+  { id: BUTTONS.cvEditInfo, keys: ["cvEdit.btn.info"] },
+  { id: BUTTONS.cvEditTemplate, keys: ["cvEdit.btn.template"] },
+  { id: BUTTONS.cvEditPhoto, keys: ["cvEdit.btn.photo"] },
+  { id: BUTTONS.cvEditBack, keys: ["cvEdit.btn.back"] },
   { id: BUTTONS.expAdd, keys: ["cvExperience.btn.add"] },
   { id: BUTTONS.expDone, keys: ["cvExperience.btn.done"] },
   { id: BUTTONS.ltValidate, keys: ["draft.btn.validate"] },
   { id: BUTTONS.ltAdjustTone, keys: ["draft.btn.adjust"] },
   { id: BUTTONS.ltRegenerate, keys: ["draft.btn.regenerate"] },
+  { id: BUTTONS.ltEditContent, keys: ["ltEdit.btn.content"] },
+  { id: BUTTONS.ltEditJob, keys: ["ltEdit.btn.job"] },
+  { id: BUTTONS.retryGen, keys: ["common.btn.retry"] },
   { id: BUTTONS.ltToneProfessionnel, keys: ["ltTone.opt.professionnel"] },
   { id: BUTTONS.ltToneEnthousiaste, keys: ["ltTone.opt.enthousiaste"] },
   { id: BUTTONS.ltToneDirect, keys: ["ltTone.opt.direct"] },
@@ -1063,10 +1121,43 @@ const BUTTON_LABELS_BY_ID: ReadonlyArray<{ id: string; keys: readonly BotMessage
   { id: BUTTONS.gdprCancel, keys: ["gdpr.btn.cancel"] },
   { id: BUTTONS.affiliateEarnings, keys: ["affiliate.btn.earnings"] },
   { id: BUTTONS.payoutRequest, keys: ["payout.btn.withdraw"] },
-  // NB : les boutons DYNAMIQUES ({{price}} — pack/forfait/unité) ne sont
-  // pas résolvables par libellé exact ; leurs étapes gardent des branches
-  // textes dédiées (préfixe « pack » / « forfait » / includes).
 ];
+
+/** Anciens libellés conservés pour la rétrocompatibilité des écrans déjà affichés. */
+const LEGACY_BUTTON_ALIASES: Readonly<Record<string, string>> = {
+  "lettre de motivation": BUTTONS.menuLetter,
+  "cover letter": BUTTONS.menuLetter,
+  "remplir ici": BUTTONS.modeFill,
+  "fill it in here": BUTTONS.modeFill,
+  "jai deja mon cv": BUTTONS.modePhoto,
+  "i already have my cv": BUTTONS.modePhoto,
+  "decrire a la voix": BUTTONS.modeVoice,
+  "describe it by voice": BUTTONS.modeVoice,
+  "envoyer ma photo": BUTTONS.cvPhotoAdd,
+  "send my photo": BUTTONS.cvPhotoAdd,
+  "voir l apercu": BUTTONS.previewGetPdf,
+  "voir lapercu": BUTTONS.previewGetPdf,
+  "see the preview": BUTTONS.previewGetPdf,
+  "ajouter une autre": BUTTONS.expAdd,
+  "cest bon": BUTTONS.cvConfirmOk,
+  "thats good": BUTTONS.cvConfirmOk,
+  "completer corriger": BUTTONS.cvConfirmEdit,
+  "complete correct": BUTTONS.cvConfirmEdit,
+  "valider lapercu": BUTTONS.previewGetPdf,
+  "approve preview": BUTTONS.previewGetPdf,
+  "voir mes gains": BUTTONS.affiliateEarnings,
+  "see my earnings": BUTTONS.affiliateEarnings,
+  "ajuster le ton": BUTTONS.ltAdjustTone,
+  "adjust the tone": BUTTONS.ltAdjustTone,
+  "gerer mon commerce": BUTTONS.menuCommerce,
+  "gerer mon commerc": BUTTONS.menuCommerce,
+  "manage my business": BUTTONS.menuCommerce,
+  "manage my busines": BUTTONS.menuCommerce,
+  "aide et assistance": BUTTONS.menuHelp,
+  "aide support": BUTTONS.menuHelp,
+  "referral program": BUTTONS.menuAffiliation,
+  "mon abonnement": BUTTONS.menuSubscription,
+};
 
 const buttonLabelCache = new Map<BotLang, Map<string, string>>();
 
@@ -1075,6 +1166,12 @@ function buttonLabelMap(lang: BotLang): Map<string, string> {
   let cache = buttonLabelCache.get(lang);
   if (cache === undefined) {
     cache = new Map<string, string>();
+    for (const [alias, id] of Object.entries(LEGACY_BUTTON_ALIASES)) {
+      const norm = keyNorm(alias);
+      if (norm !== "") cache.set(norm, id);
+      const norm20 = keyNorm(alias.slice(0, 20));
+      if (norm20 !== "" && !cache.has(norm20)) cache.set(norm20, id);
+    }
     for (const entry of BUTTON_LABELS_BY_ID) {
       for (const key of entry.keys) {
         const label = t(lang, key);
@@ -1091,9 +1188,7 @@ function buttonLabelMap(lang: BotLang): Map<string, string> {
   return cache;
 }
 
-/** Retrouve l'action id d'un bouton tapé dont le libellé est revenu
- *  en TEXTE (exactitude stricte après normalisation : un texte libre
- *  ne peut JAMAIS matcher par accident). */
+/** Retrouve l'action id d'un bouton tapé dont le libellé est revenu en TEXTE. */
 function resolveButtonByText(lang: BotLang, text: string): string | undefined {
   const norm = keyNorm(text);
   if (norm === "") return undefined;
@@ -1101,7 +1196,7 @@ function resolveButtonByText(lang: BotLang, text: string): string | undefined {
 }
 
 /** Action d'un message entrant : payload natif (button/list_reply), sinon
- *  résolution par libellé tapé (fix des boucles d'approbation). */
+ *  résolution par libellé tapé (y compris anciens libellés & troncature 20 car.). */
 function actionOf(message: WInMessage, lang: BotLang): string | undefined {
   const native =
     message.kind === "button" ? message.buttonId : message.kind === "list_reply" ? message.listId : undefined;
@@ -1116,11 +1211,36 @@ function templateNameOf(category: WTemplateCategory, templateId: string): string
   return waTemplateInCategory(templateId, category)?.name ?? waTemplateById(templateId)?.name ?? templateId;
 }
 
-/** Court accusé « Modèle X retenu ✨ » accolé au message suivant — le
- *  tap sur un modèle poursuit le parcours SANS écran de confirmation
- *  (retour utilisateur : même comportement que le choix de l'accueil). */
+/** Court accusé « Modèle *X* sélectionné ✨ » accolé au message suivant. */
 function tplChosenAck(category: WTemplateCategory, templateId: string, lang: BotLang): string {
   return t(lang, "tplChosen.ack", { name: templateNameOf(category, templateId) });
+}
+
+/** Vrai si le CV partiel contient déjà au moins une donnée utile. */
+function hasPartialCvData(cv?: PartialCv): boolean {
+  if (!cv) return false;
+  return (
+    (cv.fullName ?? "") !== "" ||
+    (cv.jobTitle ?? "") !== "" ||
+    (cv.email ?? "") !== "" ||
+    (cv.phone ?? "") !== "" ||
+    (cv.summary ?? "") !== "" ||
+    (cv.experiences?.length ?? 0) > 0 ||
+    (cv.education?.length ?? 0) > 0 ||
+    (cv.skills?.length ?? 0) > 0
+  );
+}
+
+/** Détecte un libellé dynamique de tarif revenu en texte (ex : « CV — 2000 »). */
+function matchTariffText(bare: string): "unit" | "pack" | "sub" | undefined {
+  if (!bare) return undefined;
+  if (/\b(pack|pacote|paket|bundle)\b/.test(bare)) return "pack";
+  if (/\b(forfait|plan|plano|piano|abo|abonnement|sub)\b/.test(bare)) return "sub";
+  if (/^(cv|lettre|letter|carta|lettera|brief|demande|request|solicitud|pedido|unite|unit|single|unidad|avulso|singolo|einzel)\b/.test(bare) && /\d/.test(bare)) {
+    return "unit";
+  }
+  if (/^(unite|single|unidad|avulso|singolo|einzel)$/.test(bare)) return "unit";
+  return undefined;
 }
 
 // ------------------------------------------------------------
@@ -1129,9 +1249,6 @@ function tplChosenAck(category: WTemplateCategory, templateId: string, lang: Bot
 
 /** Message des offres (prix DYNAMIQUES lus en base via les settings). */
 function offersMessages(settings: WhatsAppSettings, lang: BotLang): WOutMessage[] {
-  // Correction UX (retour utilisateur) : tarifs courts et lisibles —
-  // unité, pack, forfait ; la « demande » (suspendue) et le calcul
-  // d'économie « au lieu de » ont été retirés du gabarit.
   return [
     buttonsMessage(
       t(lang, "offers.text", {
@@ -1160,20 +1277,19 @@ function subscriptionStatusMessages(sub: WSubscription, lang: BotLang): WOutMess
         quota: sub.quota,
         date: sub.periodEnd.toLocaleDateString(localeOf(lang)),
       }),
-      [{ id: BUTTONS.backMenu, label: t(lang, "common.btn.menu") }],
+      [
+        { id: BUTTONS.menuCv, label: t(lang, "welcome.opt.cv") },
+        { id: BUTTONS.menuLetter, label: t(lang, "welcome.opt.letter") },
+        { id: BUTTONS.backMenu, label: t(lang, "common.btn.menu") },
+      ],
     ),
   ];
 }
 
 function cvModeButtons(lang: BotLang, templateId?: string): WOutMessage {
-  // Hint vocal (Task 34-c2, clé voice.hint livrée par 34-c1) : le vocal
-  // fonctionne pour TOUT mode choisi ici (transcription avant dispatch).
-  // Correction UX (retour utilisateur) : juste après le choix d'un modèle,
-  // un court accusé « Modèle X retenu ✨ » précède la question — le parcours
-  // continue en UN seul message, sans écran de confirmation.
   const ack =
     templateId !== undefined ? `${tplChosenAck("cv", templateId, lang)}\n\n` : "";
-  return buttonsMessage(`${ack}${t(lang, "cvMode.text")}\n${t(lang, "voice.hint")}`, [
+  return buttonsMessage(`${ack}${t(lang, "cvMode.text")}`, [
     { id: BUTTONS.modeFill, label: t(lang, "cvMode.btn.fill") },
     { id: BUTTONS.modePhoto, label: t(lang, "cvMode.btn.photo") },
     { id: BUTTONS.modeVoice, label: t(lang, "cvMode.btn.voice") },
@@ -1181,25 +1297,27 @@ function cvModeButtons(lang: BotLang, templateId?: string): WOutMessage {
 }
 
 function cvPhotoPrompt(lang: BotLang): WOutMessage {
-  return textMessage(t(lang, "cvPhoto.prompt"));
+  return buttonsMessage(t(lang, "cvPhoto.prompt"), [
+    { id: BUTTONS.modeFill, label: t(lang, "cvMode.btn.fill") },
+    { id: BUTTONS.backMenu, label: t(lang, "common.btn.menu") },
+  ]);
 }
 
 // ------------------------------------------------------------
-// Dictée vocale (Task 23) — le parcours raconté à la voix
+// Dictée vocale — le parcours raconté à la voix
 // ------------------------------------------------------------
 
-/** Longueur minimale de transcription pour déclencher l'extraction
- *  CV « dictée » (en dessous, le vocal est traité comme une réponse
- *  texte ordinaire — « remplir », « photo », un nom court…). */
-const VOICE_DICTATION_MIN_CHARS = 80;
+/** Longueur minimale de transcription pour déclencher l'extraction CV « dictée ». */
+const VOICE_DICTATION_MIN_CHARS = 35;
 
-/** Longueur minimale d'un texte libre (étape cv_mode) pour tenter
- *  l'extraction IA « un seul message » (Task 34-c2) — en dessous, la
- *  réponse est trop courte pour décrire un parcours : menu des modes. */
-const CV_SMART_MIN_CHARS = 60;
+/** Longueur minimale d'un texte libre (étape cv_mode) pour tenter l'extraction IA. */
+const CV_SMART_MIN_CHARS = 25;
 
 function voiceDictationPrompt(lang: BotLang): WOutMessage {
-  return textMessage(t(lang, "voice.dictationPrompt"));
+  return buttonsMessage(t(lang, "voice.dictationPrompt"), [
+    { id: BUTTONS.modeFill, label: t(lang, "cvMode.btn.fill") },
+    { id: BUTTONS.backMenu, label: t(lang, "common.btn.menu") },
+  ]);
 }
 
 /** Vrai si l'extraction d'une dictée a produit au moins une donnée. */
@@ -1531,7 +1649,7 @@ function cvExtractionOutcome(context: EngineContext, lang: BotLang): DispatchRes
   return { step: "cv_missing", context, messages: [cvMissingPrompt(field, lang)] };
 }
 
-/** Question ultra-courte ciblée (le 🎙️ signale que le vocal marche). */
+/** Question ultra-courte ciblée avec boutons Passer / Menu. */
 function cvMissingPrompt(field: CvMissingField, lang: BotLang): WOutMessage {
   const key: BotMessageKey =
     field === "career"
@@ -1541,7 +1659,144 @@ function cvMissingPrompt(field: CvMissingField, lang: BotLang): WOutMessage {
         : field === "contact"
           ? "cvMissing.contact"
           : "cvMissing.jobTitle";
-  return textMessage(t(lang, key));
+  return buttonsMessage(t(lang, key), [
+    { id: BUTTONS.skipStep, label: t(lang, "common.btn.skip") },
+    { id: BUTTONS.backMenu, label: t(lang, "common.btn.menu") },
+  ]);
+}
+
+/** Absorption déterministe de secours (sans dépendre de l'IA) — garantit
+ *  qu'une réponse utilisateur n'est jamais perdue en cas d'indisponibilité LLM. */
+function absorbCvTextDeterministic(
+  context: EngineContext,
+  text: string,
+  targetField?: CvMissingField,
+): boolean {
+  const clean = text.trim();
+  if (clean === "") return false;
+  const cv = context.cv ?? {};
+  let changed = false;
+
+  const emailMatch = clean.match(EMAIL_PATTERN);
+  if (emailMatch) {
+    cv.email = cap(emailMatch[0], 120);
+    changed = true;
+  }
+  const phoneMatch = clean.match(/\+?\d[\d\s().-]{6,18}\d/);
+  if (phoneMatch && digitsCount(phoneMatch[0]) >= 7) {
+    cv.phone = cap(phoneMatch[0].trim(), 40);
+    changed = true;
+  }
+
+  if (targetField === "name" && !emailMatch) {
+    cv.fullName = cap(clean, 80);
+    changed = true;
+  } else if (targetField === "jobTitle") {
+    cv.jobTitle = cap(clean, 120);
+    changed = true;
+  } else if (targetField === "contact") {
+    const parsed = parseContactBlock(clean);
+    if (parsed.email) cv.email = parsed.email;
+    if (parsed.phone) cv.phone = parsed.phone;
+    if (parsed.city) cv.city = parsed.city;
+    if (!parsed.email && !parsed.phone && !parsed.city) {
+      cv.city = cap(clean, 60);
+    }
+    changed = true;
+  } else if (targetField === "career") {
+    const exp = parseExperienceBlock(clean);
+    if (exp) {
+      cv.experiences = [...(cv.experiences ?? []), exp].slice(0, 15);
+      changed = true;
+    } else {
+      const edu = parseEducationBlock(clean);
+      if (edu) {
+        cv.education = [...(cv.education ?? []), edu].slice(0, 10);
+        changed = true;
+      }
+    }
+  } else if (!targetField) {
+    if (/,|;|\||·|\n/.test(clean)) {
+      const id = parseIdentityBlock(clean);
+      if (id.name && !/\bemail\b/i.test(id.name)) cv.fullName = id.name;
+      if (id.jobTitle) cv.jobTitle = id.jobTitle;
+      if (id.email) cv.email = id.email;
+      if (id.phone) cv.phone = id.phone;
+      if (id.city) cv.city = id.city;
+      changed = changed || Boolean(id.name || id.jobTitle || id.email || id.phone || id.city);
+    }
+    if (!changed && (cv.fullName ?? "") === "" && clean.split(/\s+/).length >= 2) {
+      const id = parseIdentityBlock(clean);
+      if (id.name) {
+        cv.fullName = id.name;
+        changed = true;
+      }
+    }
+    if (!changed && /\b(chez|at|diplome|licence|master|bac|ingenieur|comptable)\b/i.test(clean)) {
+      const exp = parseExperienceBlock(clean);
+      if (exp) {
+        cv.experiences = [...(cv.experiences ?? []), exp].slice(0, 15);
+        changed = true;
+      }
+    }
+  }
+
+  if (changed) context.cv = cv;
+  return changed;
+}
+
+/** Retourne le menu d'édition CV non destructif (préserve les données existantes). */
+function cvEditMenuResult(context: EngineContext, lang: BotLang): DispatchResult {
+  const buttons =
+    context.editOrigin === "preview"
+      ? [
+          { id: BUTTONS.cvEditInfo, label: t(lang, "cvEdit.btn.info") },
+          { id: BUTTONS.cvEditTemplate, label: t(lang, "cvEdit.btn.template") },
+          { id: BUTTONS.cvEditPhoto, label: t(lang, "cvEdit.btn.photo") },
+        ]
+      : [
+          { id: BUTTONS.cvEditInfo, label: t(lang, "cvEdit.btn.info") },
+          { id: BUTTONS.cvEditTemplate, label: t(lang, "cvEdit.btn.template") },
+          { id: BUTTONS.modeStep, label: t(lang, "cvMode.btn.step") },
+        ];
+  return {
+    step: "cv_edit_menu",
+    context,
+    messages: [buttonsMessage(t(lang, "cvEdit.choice"), buttons)],
+  };
+}
+
+/** Retourne le menu d'édition Lettre non destructif. */
+function ltEditMenuResult(context: EngineContext, lang: BotLang): DispatchResult {
+  return {
+    step: "lt_edit_menu",
+    context,
+    messages: [
+      buttonsMessage(t(lang, "ltEdit.choice"), [
+        { id: BUTTONS.ltEditContent, label: t(lang, "ltEdit.btn.content") },
+        { id: BUTTONS.ltAdjustTone, label: t(lang, "draft.btn.adjust") },
+        { id: BUTTONS.ltEditJob, label: t(lang, "ltEdit.btn.job") },
+      ]),
+    ],
+  };
+}
+
+/** Parse un poste visé sur 1 ou 2 lignes (« Comptable chez FIDU » / « Comptable\nFIDU »). */
+function parseTargetJobInput(text: string): { jobTitle: string; company: string } {
+  const lines = text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line !== "")
+    .slice(0, 2);
+  if (lines.length === 0) return { jobTitle: "", company: "" };
+  if (lines.length >= 2) {
+    return { jobTitle: cap(lines[0], 120), company: cap(lines[1], 120) };
+  }
+  const split = lines[0].split(/\s+(?:chez|at)\s+|\s+[–—-]\s+|,\s*/i).map((s) => s.trim()).filter(Boolean);
+  if (split.length >= 2) {
+    return { jobTitle: cap(split[0], 120), company: cap(split.slice(1).join(" "), 120) };
+  }
+  return { jobTitle: cap(lines[0], 120), company: "" };
 }
 
 /** Avance la boucle (après réponse, « passer », ou échec d'extraction).
@@ -1749,6 +2004,8 @@ async function generateCvAndPreview(user: WUser, context: EngineContext, setting
   context.lastDocId = doc.id;
   context.draftDocId = undefined;
   context.lastTxUuid = undefined;
+  context.payStage = "preview";
+  context.editOrigin = undefined;
 
   if (user.name === "" && cvData.fullName !== "") {
     await db.wUser.update({ where: { id: user.id }, data: { name: cvData.fullName } }).catch(() => undefined);
@@ -1883,6 +2140,8 @@ async function generateLetterAndPreview(user: WUser, context: EngineContext, set
   });
   context.lastDocId = doc.id;
   context.lastTxUuid = undefined;
+  context.payStage = "preview";
+  context.editOrigin = undefined;
 
   return messages;
 }
@@ -1955,6 +2214,8 @@ async function generateDemandeAndPreview(user: WUser, context: EngineContext, se
   });
   context.lastDocId = doc.id;
   context.lastTxUuid = undefined;
+  context.payStage = "preview";
+  context.editOrigin = undefined;
 
   return messages;
 }
@@ -2094,16 +2355,34 @@ async function handleDocPay(
   lang: BotLang,
 ): Promise<DispatchResult> {
   const step = context.docType === "lettre" ? "lt_pay" : context.docType === "demande" ? "de_pay" : "cv_pay";
+  const text = (message.text ?? "").trim();
+  const bare = keyNorm(text);
+  const stage = context.payStage ?? "preview";
+  const tariffMatch = matchTariffText(bare);
   const action = actionOf(message, lang);
 
-  if (action === BUTTONS.previewGetPdf) {
+  let effectiveAction: string | undefined = action;
+  if (effectiveAction === undefined) {
+    if (tariffMatch === "unit") effectiveAction = BUTTONS.payUnit;
+    else if (tariffMatch === "pack") effectiveAction = BUTTONS.payPack;
+    else if (tariffMatch === "sub") effectiveAction = BUTTONS.paySub;
+    else if (stage === "tariffs") {
+      if (bare === "1") effectiveAction = BUTTONS.payUnit;
+      else if (bare === "2") effectiveAction = BUTTONS.payPack;
+      else if (bare === "3") effectiveAction = BUTTONS.paySub;
+    } else {
+      if (bare === "1") effectiveAction = BUTTONS.previewGetPdf;
+      else if (bare === "2") effectiveAction = BUTTONS.previewEdit;
+      else if (bare === "3") effectiveAction = BUTTONS.previewCancel;
+    }
+  }
+
+  if (effectiveAction === BUTTONS.previewGetPdf) {
     const docId = context.lastDocId;
     const doc = docId !== undefined ? await db.wDocument.findUnique({ where: { id: docId } }) : null;
 
     if (doc !== null && doc.userId === user.id && doc.pdfBase64 !== "") {
       // 1) Forfait ACTIF avec quota restant → document couvert (0 XAF).
-      //    Garde concurrente : consumeSubscriptionQuota doit réussir AVANT
-      //    de créer la transaction (deux messages simultanés → un seul gagne).
       const subscription = await getActiveSubscription(user.id);
       if (subscription !== null && subscriptionRemaining(subscription) > 0) {
         const consumed = await consumeSubscriptionQuota(subscription.id);
@@ -2132,7 +2411,7 @@ async function handleDocPay(
           const remaining = freshSub !== null ? subscriptionRemaining(freshSub) : Math.max(0, subscription.quota - subscription.used - 1);
           return {
             step: "welcome",
-            context: { upsellShown: delivery.context.upsellShown },
+            context: { upsellShown: delivery.context.upsellShown, commerce: context.commerce },
             messages: [
               textMessage(
                 t(lang, "pay.subCovered", {
@@ -2145,7 +2424,6 @@ async function handleDocPay(
             ],
           };
         }
-        // Garde ratée (consommation concurrente) → options normales ci-dessous.
       }
 
       // 2) Crédits de PACK → document couvert (décrément atomique).
@@ -2177,7 +2455,7 @@ async function handleDocPay(
           );
           return {
             step: "welcome",
-            context: { upsellShown: delivery.context.upsellShown },
+            context: { upsellShown: delivery.context.upsellShown, commerce: context.commerce },
             messages: [
               textMessage(t(lang, "pay.packCovered", { credits: freshUser?.packCredits ?? 0 })),
               ...delivery.messages,
@@ -2186,11 +2464,9 @@ async function handleDocPay(
         }
       }
 
-      // 3) Parcours « CV + Lettre » (Task 34-c2) : une SEULE option — le
-      //    paiement du pack (montant packPriceXaf, transaction kind "pack"
-      //    avec documentId = ce CV → le fulfillment livre le CV, crédite
-      //    +1 document et enchaîne la lettre offerte).
+      // 3) Parcours « CV + Lettre » : paiement direct du pack.
       if (context.docType === "pack") {
+        context.payStage = "checkout";
         return {
           step,
           context,
@@ -2206,58 +2482,68 @@ async function handleDocPay(
       }
 
       // 4) Aucune couverture → options de paiement (unité / pack / forfait).
+      context.payStage = "tariffs";
       return { step, context, messages: paymentOptionsMessages(doc, settings, lang) };
     }
 
-    // Document introuvable/vidé : comportement historique conservé.
+    context.payStage = "checkout";
     return { step, context, messages: await startPayment(user, context, settings, "document", lang) };
   }
 
-  if (action === BUTTONS.payUnit) {
+  if (effectiveAction === BUTTONS.payUnit) {
+    context.payStage = "checkout";
     return { step, context, messages: await startPayment(user, context, settings, "document", lang) };
   }
-  if (action === BUTTONS.payPack) {
+  if (effectiveAction === BUTTONS.payPack) {
+    context.payStage = "checkout";
     return { step, context, messages: await startPayment(user, context, settings, "pack", lang) };
   }
-  if (action === BUTTONS.paySub) {
+  if (effectiveAction === BUTTONS.paySub) {
+    context.payStage = "checkout";
     return { step, context, messages: await startPayment(user, context, settings, "subscription", lang) };
   }
 
-  if (action === BUTTONS.previewEdit) {
+  if (effectiveAction === BUTTONS.previewEdit) {
+    context.editOrigin = "preview";
     if (context.docType === "lettre") {
-      return { step: "lt_job", context, messages: [textMessage(t(lang, "ltJob.prompt"))] };
+      return ltEditMenuResult(context, lang);
     }
     if (context.docType === "demande") {
       return { step: "de_job", context, messages: [textMessage(t(lang, "deJob.prompt"))] };
     }
-    return { step: "cv_identity", context, messages: [textMessage(t(lang, "cvIdentity.prompt"))] };
+    return cvEditMenuResult(context, lang);
   }
 
-  if (action === BUTTONS.previewCancel) {
-    const fresh: EngineContext = { upsellShown: context.upsellShown };
+  if (effectiveAction === BUTTONS.previewCancel) {
+    const fresh: EngineContext = { upsellShown: context.upsellShown, commerce: context.commerce };
     return {
       step: "welcome",
       context: fresh,
-      messages: await welcomeMessages(settings, lang),
+      messages: [textMessage(t(lang, "common.cancelled")), ...(await welcomeMessages(settings, lang))],
     };
   }
 
-  // Texte libre pendant l'attente : on renvoie l'aperçu + les boutons.
+  // Texte non reconnu : re-affichage des tarifs (si payStage === "tariffs") ou de l'aperçu.
   if (context.lastDocId) {
     const doc = await db.wDocument.findUnique({ where: { id: context.lastDocId } });
-    if (doc && doc.previewBase64 !== "" && doc.userId === user.id && doc.pdfBase64 !== "") {
-      return {
-        step,
-        context,
-        messages: [
-          { kind: "image", imageBase64: doc.previewBase64, imageMime: "image/png", imageCaption: t(lang, "preview.waitingCaption") },
-          buttonsMessage(t(lang, "preview.waitingQuestion"), [
-            { id: BUTTONS.previewGetPdf, label: t(lang, "preview.btn.getPdf") },
-            { id: BUTTONS.previewEdit, label: t(lang, "preview.btn.edit") },
-            { id: BUTTONS.previewCancel, label: t(lang, "preview.btn.cancel") },
-          ]),
-        ],
-      };
+    if (doc && doc.userId === user.id && doc.pdfBase64 !== "") {
+      if (stage === "tariffs") {
+        return { step, context, messages: paymentOptionsMessages(doc, settings, lang) };
+      }
+      if (doc.previewBase64 !== "") {
+        return {
+          step,
+          context,
+          messages: [
+            { kind: "image", imageBase64: doc.previewBase64, imageMime: "image/png", imageCaption: t(lang, "preview.waitingCaption") },
+            buttonsMessage(t(lang, "preview.waitingQuestion"), [
+              { id: BUTTONS.previewGetPdf, label: t(lang, "preview.btn.getPdf") },
+              { id: BUTTONS.previewEdit, label: t(lang, "preview.btn.edit") },
+              { id: BUTTONS.previewCancel, label: t(lang, "preview.btn.cancel") },
+            ]),
+          ],
+        };
+      }
     }
   }
   return { step: "welcome", context, messages: await welcomeMessages(settings, lang) };
@@ -2450,7 +2736,10 @@ async function earningsMessages(user: WUser, settings: WhatsAppSettings, lang: B
         active: balance.activeAttributions,
         url,
       }),
-      [{ id: BUTTONS.backMenu, label: t(lang, "common.btn.menu") }],
+      [
+        { id: BUTTONS.payoutRequest, label: t(lang, "payout.btn.withdraw") },
+        { id: BUTTONS.backMenu, label: t(lang, "common.btn.menu") },
+      ],
     ),
   ];
 }
@@ -2644,6 +2933,22 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
     };
   }
   if (
+    !inCommerceStep &&
+    step !== "welcome" &&
+    step !== "gdpr_confirm" &&
+    (flat === "annuler" ||
+      flat === "cancel" ||
+      flat === "stop" ||
+      flat === "quitter" ||
+      flat === "abandonner")
+  ) {
+    return {
+      step: "welcome",
+      context: { upsellShown: context.upsellShown, commerce: context.commerce },
+      messages: [textMessage(t(lang, "common.cancelled")), ...(await welcomeMessages(settings, lang))],
+    };
+  }
+  if (
     flat === "affilie" ||
     flat === "affilies" ||
     flat === "affiliation" ||
@@ -2674,18 +2979,24 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
     return { step, context, messages: await payoutMessages(user, settings, lang) };
   }
   // Commande « abonnement » / « forfait » : contextuelle (Commerce ou CV/Pack).
+  // Ignorée quand l'utilisateur choisit un tarif sur `offers` ou `*_pay` (tariffs).
+  const inTariffSelection =
+    step === "offers" ||
+    ((step === "cv_pay" || step === "lt_pay" || step === "de_pay") &&
+      context.payStage === "tariffs");
   if (
-    action === BUTTONS.menuSubscription ||
-    (step === "welcome" && bare === "5") ||
-    bare === "mon abonnement" ||
-    flat === "abonnement" ||
-    flat === "abonnements" ||
-    flat === "forfait" ||
-    flat === "subscription" ||
-    flat === "plan" ||
-    flat === "suscripcion" ||
-    flat === "assinatura" ||
-    flat === "abbonamento"
+    !inTariffSelection &&
+    (action === BUTTONS.menuSubscription ||
+      (step === "welcome" && bare === "5") ||
+      bare === "mon abonnement" ||
+      flat === "abonnement" ||
+      flat === "abonnements" ||
+      flat === "forfait" ||
+      flat === "subscription" ||
+      flat === "plan" ||
+      flat === "suscripcion" ||
+      flat === "assinatura" ||
+      flat === "abbonamento")
   ) {
     if (inCommerceStep || action === BUTTONS.menuSubscription || bare === "mon abonnement" || (step === "welcome" && bare === "5")) {
       const enrolled = await isUserEnrolledInCommerce(user.id);
@@ -2733,8 +3044,25 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
 
   // ---- Confirmation RGPD ----
   if (step === "gdpr_confirm") {
-    if (action === BUTTONS.gdprConfirm || flat === "oui" || flat === "confirmer" || flat === "yes" || flat === "confirm" || flat === "si" || flat === "sim" || flat === "ja" || flat === "نعم" || flat === "confirmar" || flat === "confermare" || flat === "bestatigen") {
+    if (
+      action === BUTTONS.gdprConfirm ||
+      bare === "1" ||
+      flat === "oui" ||
+      flat === "confirmer" ||
+      flat === "yes" ||
+      flat === "confirm" ||
+      flat === "si" ||
+      flat === "sim" ||
+      flat === "ja" ||
+      flat === "نعم" ||
+      flat === "confirmar" ||
+      flat === "confermare" ||
+      flat === "bestatigen"
+    ) {
       return { step: "welcome", context: {}, messages: [textMessage(t(lang, "gdpr.farewell"))], deleteUser: true };
+    }
+    if (action === BUTTONS.gdprCancel || bare === "2" || flat === "non" || flat === "no" || flat === "annuler" || flat === "cancel") {
+      return { step: "welcome", context, messages: [textMessage(t(lang, "common.cancelled")), ...(await welcomeMessages(settings, lang))] };
     }
     return { step: "welcome", context, messages: await welcomeMessages(settings, lang) };
   }
@@ -2766,6 +3094,31 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
 
   // ---- Accueil ----
   if (step === "welcome") {
+    // Envoi direct d'un CV (photo ou PDF) dès l'accueil → extraction immédiate.
+    if (message.kind === "image" || message.kind === "document") {
+      context.docType = "cv";
+      context.template = context.template ?? "moderne";
+      try {
+        const extracted = await tryExtractCv(message, lang);
+        if (extracted) {
+          mergeExtracted(context, extracted);
+          return cvExtractionOutcome(context, lang);
+        }
+      } catch (error) {
+        console.error("[whatsapp/engine] extraction CV depuis l'accueil impossible :", error);
+      }
+      return {
+        step: "cv_mode",
+        context,
+        messages: [
+          buttonsMessage(t(lang, "extract.error"), [
+            { id: BUTTONS.modeFill, label: t(lang, "cvMode.btn.fill") },
+            { id: BUTTONS.modeVoice, label: t(lang, "cvMode.btn.voice") },
+            { id: BUTTONS.backMenu, label: t(lang, "common.btn.menu") },
+          ]),
+        ],
+      };
+    }
     // ORDRE CRITIQUE (Task 34-c2) : le pack AVANT le CV — « cv + lettre »
     // matcherait sinon la branche CV ci-dessous (test /(^|\s)cv(\s|$)/).
     if (action === BUTTONS.menuPack || isPackChoiceText(flat) || bare === "4") {
@@ -2838,11 +3191,14 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
 
   // ---- Offres tarifaires (pack 2 documents / forfait mensuel) ----
   if (step === "offers") {
-    if (action === BUTTONS.buyPack) {
+    if (action === BUTTONS.buyPack || bare === "1" || isPackChoiceText(flat)) {
       return { step: "offers", context, messages: await startOfferPayment(user, context, settings, "pack", lang) };
     }
-    if (action === BUTTONS.buySub) {
+    if (action === BUTTONS.buySub || bare === "2" || /\b(forfait|abonnement|plan|abo|sub|mensuel)\b/.test(bare)) {
       return { step: "offers", context, messages: await startOfferPayment(user, context, settings, "subscription", lang) };
+    }
+    if (bare === "3") {
+      return { step: "welcome", context, messages: await welcomeMessages(settings, lang) };
     }
     // « menu » / bouton Menu → accueil (commandes globales) ; sinon re-affichage.
     return { step: "offers", context, messages: offersMessages(settings, lang) };
@@ -2850,14 +3206,73 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
 
   // ---- Parcours CV ----
   if (step === "cv_template") {
+    // Envoi direct photo/PDF ou texte long → modèle par défaut puis extraction.
+    if (message.kind === "image" || message.kind === "document") {
+      context.template = context.template ?? "moderne";
+      try {
+        const extracted = await tryExtractCv(message, lang);
+        if (extracted) {
+          mergeExtracted(context, extracted);
+          return cvExtractionOutcome(context, lang);
+        }
+      } catch (error) {
+        console.error("[whatsapp/engine] extraction CV sur cv_template impossible :", error);
+      }
+      return {
+        step: "cv_mode",
+        context,
+        messages: [
+          buttonsMessage(t(lang, "extract.error"), [
+            { id: BUTTONS.modeFill, label: t(lang, "cvMode.btn.fill") },
+            { id: BUTTONS.modeVoice, label: t(lang, "cvMode.btn.voice") },
+            { id: BUTTONS.backMenu, label: t(lang, "common.btn.menu") },
+          ]),
+        ],
+      };
+    }
     // Correction UX (retour utilisateur) : le choix d'un modèle POURSUIT
     // directement le parcours (même comportement que le choix CV/Lettre
     // de l'accueil) — plus d'écran « Continuer / Changer » intermédiaire.
-    // (1) Choix (action tpl_*, ids historiques, texte flou) → cv_mode immédiat.
-    const choice = resolveTemplateChoice("cv", message, lang);
+    // (1) Choix (action tpl_*, ids historiques, texte flou ou numéro 1..N).
+    let choice = resolveTemplateChoice("cv", message, lang);
+    if (choice === undefined && /^\d{1,2}$/.test(bare)) {
+      const idx = Number.parseInt(bare, 10) - 1;
+      const active = await activeTemplatesByCategory("cv");
+      if (idx >= 0 && idx < active.length) choice = active[idx].id;
+    }
     if (choice !== undefined) {
       context.template = choice;
+      // Préservation des données en cas de changement de modèle en cours de route.
+      if (hasPartialCvData(context.cv)) {
+        if (context.editOrigin === "preview") {
+          context.editOrigin = undefined;
+          try {
+            const messages = await generateCvAndPreview(user, context, settings, lang);
+            return { step: "cv_pay", context, messages };
+          } catch (error) {
+            console.error("[whatsapp/engine] regeneration apres changement modele :", error);
+            return cvConfirmResult(context, lang);
+          }
+        }
+        return cvConfirmResult(context, lang);
+      }
       return { step: "cv_mode", context, messages: [cvModeButtons(lang, choice)] };
+    }
+    // Texte libre long à l'étape cv_template → extraction avec modèle par défaut.
+    if (text.length >= CV_SMART_MIN_CHARS && text.trim().split(/\s+/).length >= 4) {
+      context.template = context.template ?? "moderne";
+      try {
+        const extracted = await extractCvFromText(text, lang);
+        if (hasAnyCvData(extracted)) {
+          mergeExtracted(context, extracted);
+          return cvExtractionOutcome(context, lang);
+        }
+      } catch (error) {
+        console.error("[whatsapp/engine] extraction texte libre sur cv_template :", error);
+      }
+      if (absorbCvTextDeterministic(context, text)) {
+        return cvExtractionOutcome(context, lang);
+      }
     }
     // (2) Changement EXPLICITE (bouton tpl_change / « changer », « autre »…)
     //     → SEULE voie de réinitialisation du choix : galerie complète.
@@ -2883,6 +3298,8 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
     if (SKIP_KEYWORDS.has(flat) || action === BUTTONS.skipStep) {
       return advanceSmartFill(context, lang);
     }
+    const asked = context.smartFill?.asked ?? [];
+    const lastAskedField = asked.length > 0 ? (asked[asked.length - 1] as CvMissingField) : undefined;
     if (message.kind === "image" || message.kind === "document") {
       try {
         const extracted = await tryExtractCv(message, lang);
@@ -2908,6 +3325,9 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
         if (hasAnyCvData(extracted)) return smartFillAbsorb(context, extracted, lang);
       } catch (error) {
         console.error("[whatsapp/engine] extraction cv_missing (texte) impossible :", error);
+      }
+      if (absorbCvTextDeterministic(context, text, lastAskedField)) {
+        return cvExtractionOutcome(context, lang);
       }
       context.smartFill = { ...(context.smartFill ?? { asked: [], errors: 0 }), errors: (context.smartFill?.errors ?? 0) + 1 };
       return advanceSmartFill(context, lang);
@@ -2946,17 +3366,25 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
         }
       } catch (error) {
         console.error("[whatsapp/engine] extraction CV impossible :", error);
-        return { step: "cv_mode", context, messages: [textMessage(t(lang, "extract.error"))] };
+        return {
+          step: "cv_mode",
+          context,
+          messages: [
+            buttonsMessage(t(lang, "extract.error"), [
+              { id: BUTTONS.modeFill, label: t(lang, "cvMode.btn.fill") },
+              { id: BUTTONS.modeVoice, label: t(lang, "cvMode.btn.voice") },
+              { id: BUTTONS.backMenu, label: t(lang, "common.btn.menu") },
+            ]),
+          ],
+        };
       }
     }
 
     // Formulaire pas-à-pas (Task 34-c2) : conservé en REPLI explicite —
-    // accessible par mot-clé (« formulaire », « pas à pas »…) alors que le
-    // bouton ✍️ et ses mots-clés historiques mènent désormais au mode
-    // intelligent « un seul message » ci-dessous. NB : « form » est testé
-    // en MOT ENTIER (\b) — en includes il matcherait « formations », mot
-    // central d'un parcours décrit en texte libre (bug avéré au probe).
+    // accessible par bouton `modeStep`, chiffre « 4 » ou mot-clé (« formulaire », « pas à pas »…).
     if (
+      action === BUTTONS.modeStep ||
+      (step === "cv_mode" && bare === "4") ||
       flat.includes("formulaire") ||
       /\bform\b/.test(flat) ||
       flat.includes("pas a pas") ||
@@ -2964,10 +3392,20 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
       flat.includes("step by step") ||
       flat.includes("pasos")
     ) {
-      return { step: "cv_identity", context, messages: [textMessage(t(lang, "cvIdentity.prompt"))] };
+      return {
+        step: "cv_identity",
+        context,
+        messages: [
+          buttonsMessage(t(lang, "cvIdentity.prompt"), [
+            { id: BUTTONS.skipStep, label: t(lang, "common.btn.skip") },
+            { id: BUTTONS.backMenu, label: t(lang, "common.btn.menu") },
+          ]),
+        ],
+      };
     }
     if (
       action === BUTTONS.modeFill ||
+      (step === "cv_mode" && bare === "1") ||
       flat.includes("remplir") ||
       flat.includes("saisir") ||
       flat.includes("fill") ||
@@ -2979,10 +3417,20 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
       flat.includes("ausfullen")
     ) {
       // Mode intelligent (Task 34-c2) : le parcours en UN message libre.
-      return { step: "cv_mode", context, messages: [textMessage(t(lang, "cvSmart.prompt"))] };
+      return {
+        step: "cv_mode",
+        context,
+        messages: [
+          buttonsMessage(t(lang, "cvSmart.prompt"), [
+            { id: BUTTONS.modeStep, label: t(lang, "cvMode.btn.step") },
+            { id: BUTTONS.backMenu, label: t(lang, "common.btn.menu") },
+          ]),
+        ],
+      };
     }
     if (
       action === BUTTONS.modePhoto ||
+      (step === "cv_mode" && bare === "2") ||
       flat.includes("photo") ||
       flat.includes("deja") ||
       flat.includes("already") ||
@@ -2993,6 +3441,7 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
     // Mode dictée vocale : invite à raconter son parcours à la voix.
     if (
       action === BUTTONS.modeVoice ||
+      (step === "cv_mode" && bare === "3") ||
       flat.includes("voix") ||
       flat.includes("vocal") ||
       flat.includes("dict") ||
@@ -3014,60 +3463,87 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
 
     // Saisie intelligente (Task 34-c2) : texte libre LONG à l'étape cv_mode
     // (après tous les mots-clés de mode) → tentative d'extraction IA en UN
-    // message — même confirmation que la photo/le vocal. Le parcours pack
-    // suit exactement ce chemin (rien de spécifique ici).
-    if (step === "cv_mode" && text.length >= CV_SMART_MIN_CHARS) {
+    // message — même confirmation que la photo/le vocal.
+    if (step === "cv_mode" && text.length >= CV_SMART_MIN_CHARS && text.trim().split(/\s+/).length >= 4) {
       try {
         const extracted = await extractCvFromText(text, lang);
         if (hasAnyCvData(extracted)) {
           mergeExtracted(context, extracted);
-          // Task 37 : l'extraction mène à la boucle de complétude — la
-          // confirmation n'arrive qu'une fois le nécessaire réuni.
           return cvExtractionOutcome(context, lang);
         }
       } catch (error) {
         console.error("[whatsapp/engine] extraction texte libre impossible :", error);
       }
-      // Échec extraction → re-prompt du mode intelligent (PAS le formulaire,
-      // qui reste accessible par le mot-clé « formulaire »).
-      return { step: "cv_mode", context, messages: [textMessage(t(lang, "cvSmart.prompt"))] };
+      if (absorbCvTextDeterministic(context, text)) {
+        return cvExtractionOutcome(context, lang);
+      }
+      return {
+        step: "cv_mode",
+        context,
+        messages: [
+          buttonsMessage(t(lang, "cvSmart.prompt"), [
+            { id: BUTTONS.modeStep, label: t(lang, "cvMode.btn.step") },
+            { id: BUTTONS.backMenu, label: t(lang, "common.btn.menu") },
+          ]),
+        ],
+      };
     }
 
-    if (step === "cv_identity" && text !== "") {
-      const identity = parseIdentityBlock(text);
-      if (identity.name === "" && identity.email === "" && identity.phone === "") {
-        return {
-          step: "cv_identity",
-          context,
-          messages: [textMessage(t(lang, "cvIdentity.notUnderstood", { prompt: t(lang, "cvIdentity.prompt") }))],
+    if (step === "cv_identity") {
+      if (SKIP_KEYWORDS.has(flat) || action === BUTTONS.skipStep) {
+        return { step: "cv_summary", context, messages: [skipPrompt(lang, "cvSummary.prompt")] };
+      }
+      if (text !== "") {
+        const identity = parseIdentityBlock(text);
+        if (identity.name === "" && identity.email === "" && identity.phone === "") {
+          return {
+            step: "cv_identity",
+            context,
+            messages: [
+              buttonsMessage(t(lang, "cvIdentity.notUnderstood", { prompt: t(lang, "cvIdentity.prompt") }), [
+                { id: BUTTONS.skipStep, label: t(lang, "common.btn.skip") },
+                { id: BUTTONS.backMenu, label: t(lang, "common.btn.menu") },
+              ]),
+            ],
+          };
+        }
+        const cv = context.cv ?? {};
+        context.cv = {
+          ...cv,
+          fullName: identity.name !== "" ? identity.name : cv.fullName,
+          jobTitle: identity.jobTitle !== "" ? identity.jobTitle : cv.jobTitle,
+          email: identity.email !== "" ? identity.email : cv.email,
+          phone: identity.phone !== "" ? identity.phone : cv.phone,
+          city: identity.city !== "" ? identity.city : cv.city,
         };
+        if (user.name === "" && identity.name !== "") {
+          await db.wUser.update({ where: { id: user.id }, data: { name: identity.name } }).catch(() => undefined);
+        }
+        return { step: "cv_summary", context, messages: [skipPrompt(lang, "cvSummary.prompt")] };
       }
-      const cv = context.cv ?? {};
-      context.cv = {
-        ...cv,
-        fullName: identity.name !== "" ? identity.name : cv.fullName,
-        jobTitle: identity.jobTitle !== "" ? identity.jobTitle : cv.jobTitle,
-        email: identity.email !== "" ? identity.email : cv.email,
-        phone: identity.phone !== "" ? identity.phone : cv.phone,
-        city: identity.city !== "" ? identity.city : cv.city,
-      };
-      if (user.name === "" && identity.name !== "") {
-        await db.wUser.update({ where: { id: user.id }, data: { name: identity.name } }).catch(() => undefined);
-      }
-      return { step: "cv_summary", context, messages: [skipPrompt(lang, "cvSummary.prompt")] };
     }
 
     if (step === "cv_mode") {
       return { step: "cv_mode", context, messages: [cvModeButtons(lang)] };
     }
-    // Fall-through final (cv_identity sans texte exploitable, Task 34-c2) :
-    // retour au mode intelligent — le formulaire pas-à-pas reste accessible
-    // par le mot-clé « formulaire ».
-    return { step: "cv_mode", context, messages: [textMessage(t(lang, "cvSmart.prompt"))] };
+    return {
+      step: "cv_mode",
+      context,
+      messages: [
+        buttonsMessage(t(lang, "cvSmart.prompt"), [
+          { id: BUTTONS.modeStep, label: t(lang, "cvMode.btn.step") },
+          { id: BUTTONS.backMenu, label: t(lang, "common.btn.menu") },
+        ]),
+      ],
+    };
   }
 
   if (step === "cv_confirm") {
-    if (action === BUTTONS.cvConfirmOk || flat === "c'est bon" || flat === "ok" ||
+    if (
+      action === BUTTONS.cvConfirmOk ||
+      bare === "1" ||
+      flat === "c'est bon" ||
+      flat === "ok" ||
       flat === "that's good" ||
       flat === "thats good" ||
       flat === "all good" ||
@@ -3084,11 +3560,14 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
     }
     if (
       action === BUTTONS.cvConfirmEdit ||
+      bare === "2" ||
       flat.includes("completer") ||
       flat.includes("corriger") ||
+      flat.includes("modifier") ||
       flat.includes("complete") ||
       flat.includes("correct") ||
       flat.includes("fix") ||
+      flat.includes("edit") ||
       flat.includes("corregir") ||
       flat.includes("completar") ||
       flat.includes("corrigir") ||
@@ -3096,23 +3575,254 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
       flat.includes("korrigieren") ||
       flat.includes("erganzen")
     ) {
-      // Task 37 : « Compléter » relance la BOUCLE IA — une question
-      // ciblée par champ manquant. Rien de manquant (édition manuelle
-      // explicite) → formulaire détaillé historique en repli.
+      // Task 37 : « Compléter » relance la BOUCLE IA — rien de manquant → menu d'édition non destructif.
       const missing = evaluateCvMissing(context.cv ?? {}, []);
       if (missing.length === 0) {
-        return { step: "cv_identity", context, messages: [textMessage(t(lang, "cvIdentity.prompt"))] };
+        context.editOrigin = "confirm";
+        return cvEditMenuResult(context, lang);
       }
       context.smartFill = { asked: [], errors: 0 };
       return cvExtractionOutcome(context, lang);
     }
+    // Correction directe (photo, PDF, vocal ou texte) à l'étape cv_confirm.
+    if (message.kind === "image" || message.kind === "document") {
+      try {
+        const extracted = await tryExtractCv(message, lang);
+        if (extracted) {
+          mergeExtracted(context, extracted);
+          return cvConfirmResult(context, lang);
+        }
+      } catch (error) {
+        console.error("[whatsapp/engine] extraction cv_confirm (media) impossible :", error);
+      }
+    } else if (voiceTranscript.length >= VOICE_DICTATION_MIN_CHARS) {
+      try {
+        const extracted = await extractCvFromVoiceText(voiceTranscript, lang);
+        if (hasAnyCvData(extracted)) {
+          mergeExtracted(context, extracted);
+          return cvConfirmResult(context, lang);
+        }
+      } catch (error) {
+        console.error("[whatsapp/engine] extraction cv_confirm (vocal) impossible :", error);
+      }
+    } else if (text.length >= 4) {
+      let merged = false;
+      try {
+        const extracted = await extractCvFromText(text, lang);
+        if (hasAnyCvData(extracted)) {
+          mergeExtracted(context, extracted);
+          merged = true;
+        }
+      } catch (error) {
+        console.error("[whatsapp/engine] extraction cv_confirm (texte) impossible :", error);
+      }
+      const det = absorbCvTextDeterministic(context, text);
+      if (merged || det) {
+        return cvConfirmResult(context, lang);
+      }
+    }
+    return cvConfirmResult(context, lang);
+  }
+
+  // ---- Menu et saisie d'édition CV non destructive ----
+  if (step === "cv_edit_menu") {
+    if (
+      action === BUTTONS.cvEditBack ||
+      flat === "retour" ||
+      flat === "back"
+    ) {
+      const origin = context.editOrigin;
+      context.editOrigin = undefined;
+      if (origin === "preview") {
+        try {
+          const messages = await generateCvAndPreview(user, context, settings, lang);
+          return { step: "cv_pay", context, messages };
+        } catch (error) {
+          console.error("[whatsapp/engine] retour apercu CV impossible :", error);
+          return cvConfirmResult(context, lang);
+        }
+      }
+      return cvConfirmResult(context, lang);
+    }
+    if (
+      action === BUTTONS.cvEditInfo ||
+      bare === "1" ||
+      flat.includes("info") ||
+      flat.includes("corriger") ||
+      flat.includes("texte")
+    ) {
+      return {
+        step: "cv_edit_text",
+        context,
+        messages: [
+          buttonsMessage(t(lang, "cvEdit.prompt"), [
+            { id: BUTTONS.modeStep, label: t(lang, "cvMode.btn.step") },
+            { id: BUTTONS.cvEditBack, label: t(lang, "cvEdit.btn.back") },
+          ]),
+        ],
+      };
+    }
+    if (
+      action === BUTTONS.cvEditTemplate ||
+      bare === "2" ||
+      flat.includes("modele") ||
+      flat.includes("template") ||
+      flat.includes("style")
+    ) {
+      return {
+        step: "cv_template",
+        context,
+        messages: await templateGalleryMessages("cv", lang),
+      };
+    }
+    if (
+      action === BUTTONS.cvEditPhoto ||
+      (bare === "3" && context.editOrigin === "preview") ||
+      flat.includes("photo")
+    ) {
+      return { step: "cv_photo", context, messages: [cvPhotoAskButtons(lang)] };
+    }
+    if (
+      action === BUTTONS.modeStep ||
+      (bare === "3" && context.editOrigin !== "preview") ||
+      flat.includes("pas a pas") ||
+      flat.includes("formulaire")
+    ) {
+      return {
+        step: "cv_identity",
+        context,
+        messages: [
+          buttonsMessage(t(lang, "cvIdentity.prompt"), [
+            { id: BUTTONS.skipStep, label: t(lang, "common.btn.skip") },
+            { id: BUTTONS.backMenu, label: t(lang, "common.btn.menu") },
+          ]),
+        ],
+      };
+    }
+    // Saisie directe d'une modification depuis le menu d'édition.
+    if (message.kind === "image" || message.kind === "document" || text.length >= 4) {
+      let updated = false;
+      if (message.kind === "image" || message.kind === "document") {
+        try {
+          const extracted = await tryExtractCv(message, lang);
+          if (extracted) {
+            mergeExtracted(context, extracted);
+            updated = true;
+          }
+        } catch (error) {
+          console.error("[whatsapp/engine] extraction cv_edit_menu (media) :", error);
+        }
+      } else {
+        try {
+          const extracted = await extractCvFromText(text, lang);
+          if (hasAnyCvData(extracted)) {
+            mergeExtracted(context, extracted);
+            updated = true;
+          }
+        } catch (error) {
+          console.error("[whatsapp/engine] extraction cv_edit_menu (texte) :", error);
+        }
+        if (absorbCvTextDeterministic(context, text)) updated = true;
+      }
+      if (updated) {
+        if (context.editOrigin === "preview") {
+          context.editOrigin = undefined;
+          try {
+            const messages = await generateCvAndPreview(user, context, settings, lang);
+            return { step: "cv_pay", context, messages };
+          } catch (error) {
+            console.error("[whatsapp/engine] regeneration apres edition CV :", error);
+          }
+        }
+        context.editOrigin = undefined;
+        return cvConfirmResult(context, lang);
+      }
+    }
+    return cvEditMenuResult(context, lang);
+  }
+
+  if (step === "cv_edit_text") {
+    if (action === BUTTONS.modeStep || flat.includes("pas a pas") || flat.includes("formulaire")) {
+      return {
+        step: "cv_identity",
+        context,
+        messages: [
+          buttonsMessage(t(lang, "cvIdentity.prompt"), [
+            { id: BUTTONS.skipStep, label: t(lang, "common.btn.skip") },
+            { id: BUTTONS.backMenu, label: t(lang, "common.btn.menu") },
+          ]),
+        ],
+      };
+    }
+    if (action === BUTTONS.cvEditBack || flat === "retour" || flat === "back") {
+      const origin = context.editOrigin;
+      context.editOrigin = undefined;
+      if (origin === "preview") {
+        try {
+          const messages = await generateCvAndPreview(user, context, settings, lang);
+          return { step: "cv_pay", context, messages };
+        } catch (error) {
+          console.error("[whatsapp/engine] retour apercu cv_edit_text :", error);
+        }
+      }
+      return cvConfirmResult(context, lang);
+    }
+    let updated = false;
+    if (message.kind === "image" || message.kind === "document") {
+      try {
+        const extracted = await tryExtractCv(message, lang);
+        if (extracted) {
+          mergeExtracted(context, extracted);
+          updated = true;
+        }
+      } catch (error) {
+        console.error("[whatsapp/engine] extraction cv_edit_text (media) :", error);
+      }
+    } else if (voiceTranscript.length >= VOICE_DICTATION_MIN_CHARS) {
+      try {
+        const extracted = await extractCvFromVoiceText(voiceTranscript, lang);
+        if (hasAnyCvData(extracted)) {
+          mergeExtracted(context, extracted);
+          updated = true;
+        }
+      } catch (error) {
+        console.error("[whatsapp/engine] extraction cv_edit_text (vocal) :", error);
+      }
+    }
+    if (!updated && text !== "") {
+      try {
+        const extracted = await extractCvFromText(text, lang);
+        if (hasAnyCvData(extracted)) {
+          mergeExtracted(context, extracted);
+          updated = true;
+        }
+      } catch (error) {
+        console.error("[whatsapp/engine] extraction cv_edit_text (texte) :", error);
+      }
+    }
+    if (text !== "" && absorbCvTextDeterministic(context, text)) {
+      updated = true;
+    }
+    if (updated) {
+      const origin = context.editOrigin;
+      context.editOrigin = undefined;
+      if (origin === "preview") {
+        try {
+          const messages = await generateCvAndPreview(user, context, settings, lang);
+          return { step: "cv_pay", context, messages };
+        } catch (error) {
+          console.error("[whatsapp/engine] regeneration cv_edit_text :", error);
+        }
+      }
+      return cvConfirmResult(context, lang);
+    }
     return {
-      step: "cv_confirm",
+      step: "cv_edit_text",
       context,
       messages: [
-        buttonsMessage(cvConfirmSummary(context.cv ?? {}, lang), [
-          { id: BUTTONS.cvConfirmOk, label: t(lang, "cvConfirm.btn.ok") },
-          { id: BUTTONS.cvConfirmEdit, label: t(lang, "cvConfirm.btn.edit") },
+        buttonsMessage(t(lang, "cvEdit.prompt"), [
+          { id: BUTTONS.modeStep, label: t(lang, "cvMode.btn.step") },
+          { id: BUTTONS.cvEditBack, label: t(lang, "cvEdit.btn.back") },
         ]),
       ],
     };
@@ -3132,10 +3842,11 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
 
   if (step === "cv_experience") {
     const cv = context.cv ?? {};
-    if (action === BUTTONS.expAdd) {
+    const hasExp = (cv.experiences?.length ?? 0) > 0;
+    if (action === BUTTONS.expAdd || (hasExp && bare === "1")) {
       return { step: "cv_experience", context, messages: [textMessage(t(lang, "cvExperience.next"))] };
     }
-    if (action === BUTTONS.expDone) {
+    if (action === BUTTONS.expDone || (hasExp && bare === "2")) {
       return { step: "cv_education", context, messages: [skipPrompt(lang, "cvEducation.prompt")] };
     }
     if (SKIP_KEYWORDS.has(flat) || action === BUTTONS.skipStep) {
@@ -3170,10 +3881,11 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
 
   if (step === "cv_education") {
     const cv = context.cv ?? {};
-    if (action === BUTTONS.expDone) {
+    const hasEdu = (cv.education?.length ?? 0) > 0;
+    if (action === BUTTONS.expDone || (hasEdu && bare === "2")) {
       return { step: "cv_skills", context, messages: [skipPrompt(lang, "cvSkills.prompt")] };
     }
-    if (action === BUTTONS.expAdd) {
+    if (action === BUTTONS.expAdd || (hasEdu && bare === "1")) {
       return { step: "cv_education", context, messages: [textMessage(t(lang, "cvEducation.next"))] };
     }
     if (SKIP_KEYWORDS.has(flat) || action === BUTTONS.skipStep) {
@@ -3230,35 +3942,54 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
       const messages = await storeCvPhoto(user, context, message, lang);
       return { step: "cv_photo", context, messages };
     }
-    if (action === BUTTONS.previewGetPdf) {
-      try {
-        const messages = await generateCvAndPreview(user, context, settings, lang);
-        return { step: "cv_pay", context, messages };
-      } catch (error) {
-        console.error("[whatsapp/engine] generation CV impossible :", error);
-        return { step: "cv_photo", context, messages: [textMessage(t(lang, "cvGen.err"))] };
-      }
-    }
+    const photoErrorButtons = (): WOutMessage =>
+      buttonsMessage(t(lang, "cvGen.err"), [
+        { id: BUTTONS.retryGen, label: t(lang, "common.btn.retry") },
+        { id: BUTTONS.cvPhotoSkip, label: t(lang, "cvPhoto.btn.skip") },
+        { id: BUTTONS.backMenu, label: t(lang, "common.btn.menu") },
+      ]);
     if (
-      action === BUTTONS.cvPhotoSkip ||
-      flat.includes("sans photo") ||
-      flat.includes("no photo") ||
-      flat.includes("without photo") ||
-      NO_PHOTO_KEYWORDS.some((word) => flat.includes(word)) ||
-      SKIP_KEYWORDS.has(flat)
+      action === BUTTONS.previewGetPdf ||
+      action === BUTTONS.retryGen ||
+      (context.draftDocId !== undefined && bare === "1")
     ) {
       try {
         const messages = await generateCvAndPreview(user, context, settings, lang);
         return { step: "cv_pay", context, messages };
       } catch (error) {
         console.error("[whatsapp/engine] generation CV impossible :", error);
-        return { step: "cv_photo", context, messages: [textMessage(t(lang, "cvGen.err"))] };
+        return { step: "cv_photo", context, messages: [photoErrorButtons()] };
       }
     }
-    if (action === BUTTONS.cvPhotoReplace) {
+    if (
+      action === BUTTONS.cvPhotoSkip ||
+      (context.draftDocId === undefined && bare === "2") ||
+      flat.includes("sans photo") ||
+      flat.includes("no photo") ||
+      flat.includes("without photo") ||
+      NO_PHOTO_KEYWORDS.some((word) => flat.includes(word)) ||
+      SKIP_KEYWORDS.has(flat)
+    ) {
+      context.draftDocId = undefined;
+      try {
+        const messages = await generateCvAndPreview(user, context, settings, lang);
+        return { step: "cv_pay", context, messages };
+      } catch (error) {
+        console.error("[whatsapp/engine] generation CV impossible :", error);
+        return { step: "cv_photo", context, messages: [photoErrorButtons()] };
+      }
+    }
+    if (
+      action === BUTTONS.cvPhotoReplace ||
+      (context.draftDocId !== undefined && bare === "2")
+    ) {
       return { step: "cv_photo", context, messages: [textMessage(t(lang, "cvPhoto.replacePrompt"))] };
     }
-    if (action === BUTTONS.cvPhotoAdd || flat.includes("photo")) {
+    if (
+      action === BUTTONS.cvPhotoAdd ||
+      (context.draftDocId === undefined && bare === "1") ||
+      flat.includes("photo")
+    ) {
       return { step: "cv_photo", context, messages: [textMessage(t(lang, "cvPhoto.addPrompt"))] };
     }
     return { step: "cv_photo", context, messages: [cvPhotoAskButtons(lang)] };
@@ -3272,8 +4003,13 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
   if (step === "lt_template") {
     // Correction UX (retour utilisateur) : même logique que le parcours
     // CV — le choix POURSUIT directement (accusé court + question suivante).
-    // (1) Choix → poste visé (SAUTÉ si déjà connu — Task 44 raccourci).
-    const choice = resolveTemplateChoice("lettre", message, lang);
+    // (1) Choix (action tpl_*, texte flou ou numéro 1..N) → poste visé.
+    let choice = resolveTemplateChoice("lettre", message, lang);
+    if (choice === undefined && /^\d{1,2}$/.test(bare)) {
+      const idx = Number.parseInt(bare, 10) - 1;
+      const active = await activeTemplatesByCategory("lettre");
+      if (idx >= 0 && idx < active.length) choice = active[idx].id;
+    }
     if (choice !== undefined) {
       context.letter = { ...context.letter, template: choice };
       return letterEntryStep(user, context, lang, tplChosenAck("lettre", choice, lang));
@@ -3292,25 +4028,44 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
 
   if (step === "lt_job") {
     if (text !== "") {
-      const lines = text
-        .split("\n")
-        .map((line) => line.trim())
-        .filter((line) => line !== "")
-        .slice(0, 2);
-      const jobTitle = cap(lines[0], 120);
-      const company = lines.length > 1 ? cap(lines[1], 120) : "";
+      const { jobTitle, company } = parseTargetJobInput(text);
       if (jobTitle === "") {
-        return { step: "lt_job", context, messages: [textMessage(t(lang, "ltJob.prompt"))] };
+        return {
+          step: "lt_job",
+          context,
+          messages: [
+            buttonsMessage(t(lang, "ltJob.prompt"), [
+              { id: BUTTONS.backMenu, label: t(lang, "common.btn.menu") },
+            ]),
+          ],
+        };
       }
       context.letter = { ...context.letter, jobTitle, company };
       // Task 39 — lettre universelle : identité déjà connue (CV en
       // session ou dernier CV en base) → étape coordonnées SAUTÉE.
       if (await letterIdentityComplete(user, context)) {
-        return { step: "lt_offer", context, messages: [skipPrompt(lang, "ltOffer.prompt")] };
+        return {
+          step: "lt_offer",
+          context,
+          messages: [
+            buttonsMessage(t(lang, "ltOffer.prompt"), [
+              { id: BUTTONS.skipStep, label: t(lang, "common.btn.skip") },
+              { id: BUTTONS.ltEditJob, label: t(lang, "ltEdit.btn.job") },
+            ]),
+          ],
+        };
       }
       return { step: "lt_contact", context, messages: [ltContactButtons(lang)] };
     }
-    return { step: "lt_job", context, messages: [textMessage(t(lang, "ltJob.prompt"))] };
+    return {
+      step: "lt_job",
+      context,
+      messages: [
+        buttonsMessage(t(lang, "ltJob.prompt"), [
+          { id: BUTTONS.backMenu, label: t(lang, "common.btn.menu") },
+        ]),
+      ],
+    };
   }
 
   // ---- Task 39 : coordonnées du rédacteur (lettre universelle) ----
@@ -3319,7 +4074,16 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
   // données connues du dernier CV restent utilisées silencieusement).
   if (step === "lt_contact") {
     if (SKIP_KEYWORDS.has(flat) || action === BUTTONS.skipStep) {
-      return { step: "lt_offer", context, messages: [skipPrompt(lang, "ltOffer.prompt")] };
+      return {
+        step: "lt_offer",
+        context,
+        messages: [
+          buttonsMessage(t(lang, "ltOffer.prompt"), [
+            { id: BUTTONS.skipStep, label: t(lang, "common.btn.skip") },
+            { id: BUTTONS.ltEditJob, label: t(lang, "ltEdit.btn.job") },
+          ]),
+        ],
+      };
     }
     if (text !== "") {
       const parsed = parseContactBlock(text);
@@ -3332,12 +4096,38 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
           city: parsed.city !== "" ? parsed.city : undefined,
         },
       };
-      return { step: "lt_offer", context, messages: [skipPrompt(lang, "ltOffer.prompt")] };
+      return {
+        step: "lt_offer",
+        context,
+        messages: [
+          buttonsMessage(t(lang, "ltOffer.prompt"), [
+            { id: BUTTONS.skipStep, label: t(lang, "common.btn.skip") },
+            { id: BUTTONS.ltEditJob, label: t(lang, "ltEdit.btn.job") },
+          ]),
+        ],
+      };
     }
     return { step: "lt_contact", context, messages: [ltContactButtons(lang)] };
   }
 
   if (step === "lt_offer") {
+    if (
+      action === BUTTONS.ltEditJob ||
+      flat.includes("autre poste") ||
+      flat.includes("changer poste") ||
+      flat.includes("changer le poste")
+    ) {
+      context.letter = { ...context.letter, jobTitle: undefined, company: undefined };
+      return {
+        step: "lt_job",
+        context,
+        messages: [
+          buttonsMessage(t(lang, "ltJob.prompt"), [
+            { id: BUTTONS.backMenu, label: t(lang, "common.btn.menu") },
+          ]),
+        ],
+      };
+    }
     if (message.kind === "image" && message.imageBase64) {
       try {
         const offer = await extractOfferText(message.imageBase64, message.imageMime ?? "image/jpeg", lang);
@@ -3355,14 +4145,23 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
       context.letter = { ...context.letter, offer: cap(text, 4000) };
       return { step: "lt_tone", context, messages: [ltToneList(lang)] };
     }
-    return { step: "lt_offer", context, messages: [skipPrompt(lang, "ltOffer.prompt")] };
+    return {
+      step: "lt_offer",
+      context,
+      messages: [
+        buttonsMessage(t(lang, "ltOffer.prompt"), [
+          { id: BUTTONS.skipStep, label: t(lang, "common.btn.skip") },
+          { id: BUTTONS.ltEditJob, label: t(lang, "ltEdit.btn.job") },
+        ]),
+      ],
+    };
   }
 
   if (step === "lt_tone") {
     let tone: LetterTone | undefined;
-    if (action === BUTTONS.ltToneProfessionnel || flat.includes("professionnel") || flat.includes("professional") || flat.includes("profesional") || flat.includes("profissional") || flat.includes("professionale") || flat.includes("professionell")) tone = "professionnel";
-    else if (action === BUTTONS.ltToneEnthousiaste || flat.includes("enthousiaste") || flat.includes("enthusiastic") || flat.includes("entusiasta") || flat.includes("begeistert")) tone = "enthousiaste";
-    else if (action === BUTTONS.ltToneDirect || flat.includes("direct")) tone = "direct";
+    if (action === BUTTONS.ltToneProfessionnel || bare === "1" || flat.includes("professionnel") || flat.includes("professional") || flat.includes("profesional") || flat.includes("profissional") || flat.includes("professionale") || flat.includes("professionell")) tone = "professionnel";
+    else if (action === BUTTONS.ltToneEnthousiaste || bare === "2" || flat.includes("enthousiaste") || flat.includes("enthusiastic") || flat.includes("entusiasta") || flat.includes("begeistert")) tone = "enthousiaste";
+    else if (action === BUTTONS.ltToneDirect || bare === "3" || flat.includes("direct")) tone = "direct";
     if (tone) {
       context.letter = { ...context.letter, tone };
       return draftLetterStep(user, context, lang);
@@ -3373,6 +4172,8 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
   if (step === "lt_draft") {
     if (
       action === BUTTONS.ltValidate ||
+      action === BUTTONS.retryGen ||
+      bare === "1" ||
       flat === "valider" ||
       flat === "ok" ||
       flat === "validate" ||
@@ -3386,20 +4187,45 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
         return { step: "lt_pay", context, messages };
       } catch (error) {
         console.error("[whatsapp/engine] generation lettre impossible :", error);
-        return { step: "welcome", context, messages: [textMessage(t(lang, "ltGen.err"))] };
+        return {
+          step: "lt_draft",
+          context,
+          messages: [
+            buttonsMessage(t(lang, "ltGen.err"), [
+              { id: BUTTONS.retryGen, label: t(lang, "common.btn.retry") },
+              { id: BUTTONS.backMenu, label: t(lang, "common.btn.menu") },
+            ]),
+          ],
+        };
       }
     }
-    if (action === BUTTONS.ltAdjustTone || flat.includes("ajuster") || flat.includes("adjust") || flat.includes("ajustar")) {
+    if (
+      action === BUTTONS.ltAdjustTone ||
+      bare === "2" ||
+      flat.includes("ajuster") ||
+      flat.includes("adjust") ||
+      flat.includes("ajustar")
+    ) {
       return { step: "lt_tone", context, messages: [ltToneList(lang)] };
     }
     if (
       action === BUTTONS.ltRegenerate ||
+      bare === "3" ||
       flat.includes("regenerer") ||
       flat.includes("regenerate") ||
       flat.includes("redo") ||
       flat.includes("regenerar") ||
       flat.includes("rigenera")
     ) {
+      return draftLetterStep(user, context, lang);
+    }
+    // Texte libre / vocal : précision d'ajustement → régénération directe.
+    if (text.length >= 3) {
+      const prev = context.letter?.offer ?? "";
+      context.letter = {
+        ...context.letter,
+        offer: cap(prev !== "" ? `${prev}\n${text}` : text, 4000),
+      };
       return draftLetterStep(user, context, lang);
     }
     const draft = context.letter?.draft;
@@ -3419,6 +4245,64 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
     return draftLetterStep(user, context, lang);
   }
 
+  // ---- Menu et saisie d'édition Lettre ----
+  if (step === "lt_edit_menu") {
+    if (action === BUTTONS.ltEditContent || bare === "1" || flat.includes("contenu") || flat.includes("texte")) {
+      return {
+        step: "lt_edit_text",
+        context,
+        messages: [
+          buttonsMessage(t(lang, "ltEdit.prompt"), [
+            { id: BUTTONS.backMenu, label: t(lang, "common.btn.menu") },
+          ]),
+        ],
+      };
+    }
+    if (action === BUTTONS.ltAdjustTone || bare === "2" || flat.includes("ton")) {
+      return { step: "lt_tone", context, messages: [ltToneList(lang)] };
+    }
+    if (action === BUTTONS.ltEditJob || bare === "3" || flat.includes("poste")) {
+      return {
+        step: "lt_job",
+        context,
+        messages: [
+          buttonsMessage(t(lang, "ltJob.prompt"), [
+            { id: BUTTONS.backMenu, label: t(lang, "common.btn.menu") },
+          ]),
+        ],
+      };
+    }
+    if (text.length >= 3) {
+      const prev = context.letter?.offer ?? "";
+      context.letter = {
+        ...context.letter,
+        offer: cap(prev !== "" ? `${prev}\n${text}` : text, 4000),
+      };
+      return draftLetterStep(user, context, lang);
+    }
+    return ltEditMenuResult(context, lang);
+  }
+
+  if (step === "lt_edit_text") {
+    if (text.length >= 1) {
+      const prev = context.letter?.offer ?? "";
+      context.letter = {
+        ...context.letter,
+        offer: cap(prev !== "" ? `${prev}\n${text}` : text, 4000),
+      };
+      return draftLetterStep(user, context, lang);
+    }
+    return {
+      step: "lt_edit_text",
+      context,
+      messages: [
+        buttonsMessage(t(lang, "ltEdit.prompt"), [
+          { id: BUTTONS.backMenu, label: t(lang, "common.btn.menu") },
+        ]),
+      ],
+    };
+  }
+
   if (step === "lt_pay") {
     return handleDocPay(user, context, message, settings, lang);
   }
@@ -3427,8 +4311,13 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
   if (step === "de_template") {
     // Correction UX (retour utilisateur) : même logique que le parcours
     // CV — le choix POURSUIT directement (accusé court + question suivante).
-    // (1) Choix → de_job immédiat.
-    const choice = resolveTemplateChoice("demande", message, lang);
+    // (1) Choix (action tpl_*, texte flou ou numéro 1..N) → de_job immédiat.
+    let choice = resolveTemplateChoice("demande", message, lang);
+    if (choice === undefined && /^\d{1,2}$/.test(bare)) {
+      const idx = Number.parseInt(bare, 10) - 1;
+      const active = await activeTemplatesByCategory("demande");
+      if (idx >= 0 && idx < active.length) choice = active[idx].id;
+    }
     if (choice !== undefined) {
       context.template = choice;
       return {
@@ -3463,27 +4352,27 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
       const company = lines.length > 1 ? cap(lines[1], 120) : "";
       const recipient = lines.length > 2 ? cap(lines[2], 120) : "";
       context.demande = { ...context.demande, position, company, recipient };
-      return { step: "de_points", context, messages: [textMessage(t(lang, "dePoints.prompt"))] };
+      return { step: "de_points", context, messages: [skipPrompt(lang, "dePoints.prompt")] };
     }
     return { step: "de_job", context, messages: [textMessage(t(lang, "deJob.prompt"))] };
   }
 
   if (step === "de_points") {
-    if (SKIP_KEYWORDS.has(flat)) {
+    if (SKIP_KEYWORDS.has(flat) || action === BUTTONS.skipStep) {
       return { step: "de_tone", context, messages: [deToneList(lang)] };
     }
     if (text !== "") {
       context.demande = { ...context.demande, points: cap(text, 1500) };
       return { step: "de_tone", context, messages: [deToneList(lang)] };
     }
-    return { step: "de_points", context, messages: [textMessage(t(lang, "dePoints.prompt"))] };
+    return { step: "de_points", context, messages: [skipPrompt(lang, "dePoints.prompt")] };
   }
 
   if (step === "de_tone") {
     let tone: DemandeTone | undefined;
-    if (action === "de_tone_respectueux" || flat.includes("respectueux") || flat.includes("respectful") || flat.includes("respetuoso") || flat.includes("respeitoso") || flat.includes("rispettoso") || flat.includes("respektvoll")) tone = "respectueux";
-    else if (action === "de_tone_enthousiaste" || flat.includes("motive") || flat.includes("enthousiaste") || flat.includes("motivated") || flat.includes("motivado") || flat.includes("motivato") || flat.includes("motiviert")) tone = "enthousiaste";
-    else if (action === "de_tone_direct" || flat.includes("direct")) tone = "direct";
+    if (action === "de_tone_respectueux" || bare === "1" || flat.includes("respectueux") || flat.includes("respectful") || flat.includes("respetuoso") || flat.includes("respeitoso") || flat.includes("rispettoso") || flat.includes("respektvoll")) tone = "respectueux";
+    else if (action === "de_tone_enthousiaste" || bare === "2" || flat.includes("motive") || flat.includes("enthousiaste") || flat.includes("motivated") || flat.includes("motivado") || flat.includes("motivato") || flat.includes("motiviert")) tone = "enthousiaste";
+    else if (action === "de_tone_direct" || bare === "3" || flat.includes("direct")) tone = "direct";
     if (tone !== undefined) {
       context.demande = { ...context.demande, tone };
       return draftDemandeStep(user, context, lang);
@@ -3497,6 +4386,8 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
     if (
       action === BUTTONS.deValidate ||
       action === BUTTONS.ltValidate ||
+      action === BUTTONS.retryGen ||
+      bare === "1" ||
       flat === "valider" ||
       flat === "ok" ||
       flat === "validate" ||
@@ -3510,21 +4401,46 @@ async function dispatch(input: DispatchInput): Promise<DispatchResult> {
         return { step: "de_pay", context, messages };
       } catch (error) {
         console.error("[whatsapp/engine] generation demande impossible :", error);
-        return { step: "welcome", context, messages: [textMessage(t(lang, "deGen.err"))] };
+        return {
+          step: "de_draft",
+          context,
+          messages: [
+            buttonsMessage(t(lang, "deGen.err"), [
+              { id: BUTTONS.retryGen, label: t(lang, "common.btn.retry") },
+              { id: BUTTONS.backMenu, label: t(lang, "common.btn.menu") },
+            ]),
+          ],
+        };
       }
     }
-    if (action === BUTTONS.deAdjustTone || action === BUTTONS.ltAdjustTone || flat.includes("ajuster") || flat.includes("adjust") || flat.includes("ajustar")) {
+    if (
+      action === BUTTONS.deAdjustTone ||
+      action === BUTTONS.ltAdjustTone ||
+      bare === "2" ||
+      flat.includes("ajuster") ||
+      flat.includes("adjust") ||
+      flat.includes("ajustar")
+    ) {
       return { step: "de_tone", context, messages: [deToneList(lang)] };
     }
     if (
       action === BUTTONS.deRegenerate ||
       action === BUTTONS.ltRegenerate ||
+      bare === "3" ||
       flat.includes("regenerer") ||
       flat.includes("regenerate") ||
       flat.includes("redo") ||
       flat.includes("regenerar") ||
       flat.includes("rigenera")
     ) {
+      return draftDemandeStep(user, context, lang);
+    }
+    if (text.length >= 3) {
+      const prev = context.demande?.points ?? "";
+      context.demande = {
+        ...context.demande,
+        points: cap(prev !== "" ? `${prev}\n${text}` : text, 1500),
+      };
       return draftDemandeStep(user, context, lang);
     }
     const draft = context.demande?.draft;

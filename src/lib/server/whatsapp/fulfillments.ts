@@ -11,7 +11,7 @@
 
 import { db } from "@/lib/server/db";
 import type { Prisma, WTransaction } from "@prisma/client";
-import { deliverPaidDocument, readContext, skipPrompt } from "./engine";
+import { BUTTONS, deliverPaidDocument, readContext, skipPrompt } from "./engine";
 import { normalizeBotLang, t } from "./i18n";
 import { journalOutgoing } from "./journal";
 import { journalBodyOf, type WOutMessage } from "./messages";
@@ -22,6 +22,15 @@ import { sendToWhatsApp } from "./zernio";
 /** Construit un message texte simple (mêmes bornes que engine.textMessage). */
 function textMessage(text: string): WOutMessage {
   return { kind: "text", text: text.slice(0, 3500) };
+}
+
+/** Construit un message à boutons (3 max). */
+function buttonsMessage(text: string, buttons: ReadonlyArray<{ id: string; label: string }>): WOutMessage {
+  return {
+    kind: "buttons",
+    text: text.slice(0, 3500),
+    buttons: buttons.slice(0, 3).map((b) => ({ id: b.id, label: b.label.slice(0, 20) })),
+  };
 }
 
 /** Envoie + journalise des messages complémentaires (idempotent par tx). */
@@ -51,6 +60,9 @@ export async function fulfillPaidTransaction(transaction: WTransaction): Promise
     const tx = await db.wTransaction.findUnique({ where: { id: transaction.id } });
     if (!tx || tx.status !== "paid") return;
 
+    const state = await db.wConversationState.findUnique({ where: { userId: tx.userId } });
+    const lang = normalizeBotLang(state?.lang);
+
     // ---------------------------------------------------------
     // Pack : 2 documents au prix réduit → crédits offerts
     // ---------------------------------------------------------
@@ -68,22 +80,11 @@ export async function fulfillPaidTransaction(transaction: WTransaction): Promise
         // Document en cours livré immédiatement + complément pack.
         await deliverPaidDocument(tx);
         await sendAndJournal(tx.userId, user.whatsappNumber, tx.id, [
-          textMessage(
-            "🎁 Pack activé ! Votre prochain document est OFFERT — il sera gratuit à la prochaine création.",
-          ),
+          textMessage(t(lang, "fulfill.packWithDoc")),
         ]);
 
-        // Enchaînement « CV + Lettre » (Task 34-c2) : si la conversation
-        // vient de l'option d'accueil pack (docType "pack" dans l'état —
-        // conservé par deliverPaidDocument via readContext), la lettre
-        // OFFERTE démarre immédiatement. État basculé sur lt_offer avec
-        // poste/entreprise préremplis depuis le CV livré (cv/cv template/
-        // lastDocId conservés tels quels — le CV est déjà livré), puis
-        // annonce + prompt envoyés via une clé idempotente dédiée
-        // (<txId>:letter). La suite est AUTOMATIQUE : lt_offer → lt_tone →
-        // lt_draft (IA) → preview → previewGetPdf → packCredits > 0 →
-        // lettre GRATUITE (couverture pack du moteur, zéro changement).
-        const state = await db.wConversationState.findUnique({ where: { userId: tx.userId } });
+        // Enchaînement « CV + Lettre » : si la conversation vient du pack,
+        // la lettre offerte démarre immédiatement à lt_offer.
         const context = state ? readContext(state.context) : {};
         if (context.docType === "pack") {
           const cv = context.cv ?? {};
@@ -92,9 +93,6 @@ export async function fulfillPaidTransaction(transaction: WTransaction): Promise
             jobTitle: cv.jobTitle ?? "",
             company: cv.experiences && cv.experiences.length > 0 ? cv.experiences[0].company : "",
           };
-          // Langue de session persistée par le moteur (WConversationState.lang,
-          // maintenue sur chaque message entrant — voir processIncomingMessage).
-          const lang = normalizeBotLang(state?.lang);
           await db.wConversationState.update({
             where: { userId: tx.userId },
             data: { step: "lt_offer", context: { ...context, letter } as unknown as Prisma.InputJsonValue },
@@ -107,9 +105,11 @@ export async function fulfillPaidTransaction(transaction: WTransaction): Promise
       } else {
         // Achat depuis le menu offres, sans document en cours.
         await sendAndJournal(tx.userId, user.whatsappNumber, tx.id, [
-          textMessage(
-            "🎁 Pack activé ! Vous avez 2 documents offerts — lancez une création quand vous voulez (menu → CV ou lettre).",
-          ),
+          buttonsMessage(t(lang, "fulfill.packNoDoc"), [
+            { id: BUTTONS.menuCv, label: t(lang, "welcome.opt.cv") },
+            { id: BUTTONS.menuLetter, label: t(lang, "welcome.opt.letter") },
+            { id: BUTTONS.backMenu, label: t(lang, "common.btn.menu") },
+          ]),
         ]);
       }
       return;
@@ -138,22 +138,27 @@ export async function fulfillPaidTransaction(transaction: WTransaction): Promise
         if (sub) await consumeSubscriptionQuota(sub.id);
         await sendAndJournal(tx.userId, user.whatsappNumber, tx.id, [
           textMessage(
-            `📅 Forfait activé : ${quota} documents sur 30 jours (jusqu'au ${endDate}). Ce document compte comme le premier.`,
+            t(lang, "fulfill.subWithDoc", {
+              remaining: Math.max(0, quota - 1),
+              quota,
+              date: endDate,
+            }),
           ),
         ]);
       } else {
         await sendAndJournal(tx.userId, user.whatsappNumber, tx.id, [
-          textMessage(
-            `📅 Forfait activé : ${quota} documents sur 30 jours (jusqu'au ${endDate}). Lancez une création quand vous voulez !`,
-          ),
+          buttonsMessage(t(lang, "fulfill.subNoDoc", { quota, date: endDate }), [
+            { id: BUTTONS.menuCv, label: t(lang, "welcome.opt.cv") },
+            { id: BUTTONS.menuLetter, label: t(lang, "welcome.opt.letter") },
+            { id: BUTTONS.backMenu, label: t(lang, "common.btn.menu") },
+          ]),
         ]);
       }
       return;
     }
 
     // ---------------------------------------------------------
-    // Document classique (et toute valeur inconnue) : comportement
-    // historique strictement inchangé.
+    // Document classique (et toute valeur inconnue)
     // ---------------------------------------------------------
     await deliverPaidDocument(tx);
   } catch (error) {

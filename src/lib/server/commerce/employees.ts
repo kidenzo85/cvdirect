@@ -158,11 +158,8 @@ export async function inviteEmployee(
   const businessName = business?.name || store.name;
 
   const inviteText =
-    `👋 Bonjour *${displayName}* !\n\n` +
-    `*${ownerName}* vous a ajouté(e) comme *${roleLabel}* sur *${businessName}* — 📍 *${store.name}*.\n\n` +
-    `Vous pouvez dès maintenant enregistrer vos ventes par écrit ou vocal :\n` +
-    `• _« J'ai vendu 2 sacs de riz à 18 000 »_\n` +
-    `• Tapez *Menu* pour ouvrir votre espace.\n\n` +
+    `👋 *${displayName}*, accès *${roleLabel}* activé (*${store.name}*).\n` +
+    `Envoyez vos ventes ou tapez *Menu*.\n` +
     `_🎙️ Vocal possible_`;
 
   const sendRes = await sendDirectWhatsAppText(digits, inviteText).catch((err) => ({

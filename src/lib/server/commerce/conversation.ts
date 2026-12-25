@@ -22,6 +22,7 @@ import {
   closeCashSession,
   getCashSummary,
   initializeRegisterBalance,
+  openCashSession,
 } from "./cash";
 import {
   buildDebtReminderText,
@@ -123,6 +124,7 @@ export const COM_BUTTONS = {
   closeCash: "com_close_cash",
   openCash: "com_open_cash",
   withdrawal: "com_withdrawal",
+  supplierPay: "com_supplier_pay",
   debtPay: "com_debt_pay",
   debtList: "com_debt_list",
   reportToday: "com_rep_today",
@@ -143,6 +145,11 @@ export const COM_BUTTONS = {
   receiptLast: "com_receipt_last",
   subMyCoolPay: "com_sub_mycoolpay",
   subPayPal: "com_sub_paypal",
+  editQty: "com_edit_qty",
+  editPrice: "com_edit_price",
+  editClient: "com_edit_client",
+  reasonInv: "com_rsn_inv",
+  reasonBreak: "com_rsn_break",
 } as const;
 
 export interface CommerceDispatchInput {
@@ -260,7 +267,8 @@ function isNo(flat: string, action?: string): boolean {
     bare === "non continuer" ||
     bare === "annuler" ||
     bare === "cancel" ||
-    bare === "recommencer"
+    bare === "recommencer" ||
+    bare === "garder"
   );
 }
 
@@ -322,7 +330,7 @@ function formatCommerceMenu(ctx: UserCommerceContext): WOutMessage[] {
   const store = ctx.activeStore;
   if (!store) {
     return [
-      txt("Vous n'avez pas encore de commerce configuré. Dites-moi *« créer mon commerce »* pour démarrer !"),
+      txt("Dites *« créer mon commerce »* pour démarrer."),
     ];
   }
 
@@ -339,7 +347,7 @@ function formatCommerceMenu(ctx: UserCommerceContext): WOutMessage[] {
     ];
     return [
       listMsg(
-        `${header}\n👤 Mode Vendeur\n\nQue voulez-vous faire ? *(ou écrivez/dictez directement votre vente)*`,
+        `${header}\n👤 *Mode Vendeur* — Votre choix ?`,
         "Menu Vendeur",
         sellerOpts,
       ),
@@ -361,7 +369,7 @@ function formatCommerceMenu(ctx: UserCommerceContext): WOutMessage[] {
 
   return [
     listMsg(
-      `${header}\n\nQue voulez-vous faire ?\n💡 *Astuce :* Vous pouvez aussi m'écrire ou envoyer un message vocal directement (ex : *« J'ai vendu 3 sacs de riz à 18 000 »*).`,
+      `${header}\nQue souhaitez-vous faire ?`,
       "Gestion Commerciale",
       options,
     ),
@@ -390,7 +398,7 @@ function buildSaleRecapText(
   lines.push(`\n💰 *Total : ${formatMoney(total, store.currency)}*`);
   if (op.payments.length > 0) {
     lines.push(
-      `💳 Paiement : ${op.payments.map((p) => `${friendlyMethodLabel(p.method)} (${formatMoney(p.amount, store.currency)})`).join(" + ")}`,
+      `💳 ${op.payments.map((p) => `${friendlyMethodLabel(p.method)} (${formatMoney(p.amount, store.currency)})`).join(" + ")}`,
     );
   }
   if (op.customerName) {
@@ -400,11 +408,9 @@ function buildSaleRecapText(
     lines.push(`\n⚠️ ${op.stockWarning}`);
   }
   if (op.duplicateWarning) {
-    lines.push(
-      `\n⚠️ *Doublon potentiel :* une vente identique a été enregistrée il y a moins de 2 minutes.`,
-    );
+    lines.push(`\n⚠️ *Doublon potentiel* (< 2 min).`);
   }
-  lines.push("\nConfirmez-vous l'enregistrement ?");
+  lines.push("\nConfirmer cette vente ?");
   return lines.join("\n");
 }
 
@@ -434,11 +440,7 @@ async function resolvePendingSaleStep(
       return {
         step: "com_pending",
         commerceContext: comCtx,
-        messages: [
-          txt(
-            `À quel prix unitaire vendez-vous *${item.productName}* (${item.unit}) ? *(ex : 12 000)*`,
-          ),
-        ],
+        messages: [txt(`Prix unitaire : *${item.productName}* ?`)],
       };
     }
   }
@@ -458,14 +460,11 @@ async function resolvePendingSaleStep(
       step: "com_pending",
       commerceContext: comCtx,
       messages: [
-        btns(
-          `Total : *${formatMoney(total, store.currency)}*.\nComment le client a-t-il payé ?\n*(Vous pouvez aussi écrire ex : « Moitié espèces, moitié Mobile Money »)*`,
-          [
-            { id: COM_BUTTONS.payCash, label: "💵 Espèces" },
-            { id: COM_BUTTONS.payMomo, label: "📱 Mobile Money" },
-            { id: COM_BUTTONS.payCredit, label: "📝 À crédit" },
-          ],
-        ),
+        btns(`Total *${formatMoney(total, store.currency)}* — comment payé ?`, [
+          { id: COM_BUTTONS.payCash, label: "💵 Espèces" },
+          { id: COM_BUTTONS.payMomo, label: "📱 Mobile Money" },
+          { id: COM_BUTTONS.payCredit, label: "📝 À crédit" },
+        ]),
       ],
     };
   }
@@ -477,7 +476,7 @@ async function resolvePendingSaleStep(
     return {
       step: "com_pending",
       commerceContext: comCtx,
-      messages: [txt("Quel est le *nom du client* pour cette vente à crédit ?")],
+      messages: [txt("Nom du client (crédit) ?")],
     };
   }
 
@@ -494,7 +493,7 @@ async function resolvePendingSaleStep(
     const avail = prod?.inventory?.quantityBase;
     if (avail !== null && avail !== undefined && it.quantity > avail) {
       warnings.push(
-        `Vous voulez vendre ${it.quantity} ${it.unit} de *${it.productName}*, alors que le stock disponible est de *${avail} ${prod?.baseUnit ?? ""}*.`,
+        `Stock *${it.productName}* : ${avail} ${prod?.baseUnit ?? ""} (demandé ${it.quantity}).`,
       );
     }
   }
@@ -572,14 +571,12 @@ async function executePendingSale(
   }
   if (res.sale.creditAmount > 0) {
     lines.push(
-      `📝 Créance créée (${res.sale.customer?.name ?? "Client"}) : *${formatMoney(res.sale.creditAmount, store.currency)}*`,
+      `📝 Crédit (${res.sale.customer?.name ?? "Client"}) : *${formatMoney(res.sale.creditAmount, store.currency)}*`,
     );
   }
-  lines.push("Stock mis à jour et caisse comptabilisée.");
-
   if (res.lowStockAlerts.length > 0) {
     lines.push(
-      `\n⚠️ *Alerte stock faible :* ${res.lowStockAlerts.map((a) => `${a.productName} (${a.remaining} ${a.baseUnit})`).join(", ")}`,
+      `⚠️ Stock faible : ${res.lowStockAlerts.map((a) => `${a.productName} (${a.remaining})`).join(", ")}`,
     );
   }
 
@@ -610,18 +607,14 @@ async function handleOnboardingStep(
       return {
         step: "com_onb_owner_name",
         commerceContext: comCtx,
-        messages: [txt("Quel est votre *prénom et nom* ? *(ex : Amadou Bello)*")],
+        messages: [txt("👋 Votre *prénom et nom* ?")],
       };
     }
     onb.ownerName = sanitizeText(text, 80);
     return {
       step: "com_onb_biz_name",
       commerceContext: comCtx,
-      messages: [
-        txt(
-          `Enchanté *${onb.ownerName}* ! 👋\n\nComment s'appelle votre commerce ? *(ex : Boutique La Réussite)*`,
-        ),
-      ],
+      messages: [txt("Nom de votre commerce ?")],
     };
   }
 
@@ -630,18 +623,14 @@ async function handleOnboardingStep(
       return {
         step: "com_onb_biz_name",
         commerceContext: comCtx,
-        messages: [txt("Comment s'appelle votre commerce ?")],
+        messages: [txt("Nom de votre commerce ?")],
       };
     }
     onb.businessName = sanitizeText(text, 100);
     return {
       step: "com_onb_activity",
       commerceContext: comCtx,
-      messages: [
-        txt(
-          `Très bien : *${onb.businessName}*.\n\nQue vendez-vous principalement ? *(ex : Alimentation générale, Vêtements, Cosmétiques, Quincaillerie...)*`,
-        ),
-      ],
+      messages: [txt("Votre activité principale ?")],
     };
   }
 
@@ -650,9 +639,7 @@ async function handleOnboardingStep(
     return {
       step: "com_onb_location",
       commerceContext: comCtx,
-      messages: [
-        txt("Où se trouve votre boutique ? *(ex : Akwa, Douala)*"),
-      ],
+      messages: [txt("Ville ou quartier ?")],
     };
   }
 
@@ -680,39 +667,31 @@ async function handleOnboardingStep(
       step: "com_onb_extra_store",
       commerceContext: comCtx,
       messages: [
-        btns(
-          `✅ Parfait ! *${created.business.name}* (${created.store.name}) est créé avec un essai gratuit de 14 jours.\n\nSouhaitez-vous ajouter un autre point de vente ?`,
-          [
-            { id: COM_BUTTONS.yes, label: "✅ Oui" },
-            { id: COM_BUTTONS.no, label: "❌ Non, continuer" },
-          ],
-        ),
+        btns(`✅ *${created.business.name}* créé (essai 14j).\nAutre boutique ?`, [
+          { id: COM_BUTTONS.yes, label: "✅ Oui" },
+          { id: COM_BUTTONS.no, label: "❌ Non, continuer" },
+        ]),
       ],
     };
   }
 
   if (step === "com_onb_extra_store") {
-    if (isYes(flat, action)) {
+    if (isYes(flat, action) || flat === "1") {
       return {
         step: "com_onb_extra_store_name",
         commerceContext: comCtx,
-        messages: [
-          txt("Quel est le nom de cet autre point de vente ? *(ex : Boutique Bonabéri)*"),
-        ],
+        messages: [txt("Nom de l'autre boutique ?")],
       };
     }
     return {
       step: "com_onb_catalog_mode",
       commerceContext: comCtx,
       messages: [
-        btns(
-          "Passons à vos produits ! Comment souhaitez-vous ajouter vos premiers articles ?",
-          [
-            { id: COM_BUTTONS.catChat, label: "💬 Un par un" },
-            { id: COM_BUTTONS.catImport, label: "📋 Liste / Photo" },
-            { id: COM_BUTTONS.skip, label: "⏭️ Passer" },
-          ],
-        ),
+        btns("Ajouter vos premiers produits ?", [
+          { id: COM_BUTTONS.catChat, label: "💬 Un par un" },
+          { id: COM_BUTTONS.catImport, label: "📋 Liste / Photo" },
+          { id: COM_BUTTONS.skip, label: "⏭️ Passer" },
+        ]),
       ],
     };
   }
@@ -723,7 +702,7 @@ async function handleOnboardingStep(
         step: "com_onb_catalog_mode",
         commerceContext: comCtx,
         messages: [
-          btns("Comment souhaitez-vous ajouter vos premiers articles ?", [
+          btns("Ajouter vos premiers produits ?", [
             { id: COM_BUTTONS.catChat, label: "💬 Un par un" },
             { id: COM_BUTTONS.catImport, label: "📋 Liste / Photo" },
             { id: COM_BUTTONS.skip, label: "⏭️ Passer" },
@@ -741,45 +720,40 @@ async function handleOnboardingStep(
         step: "com_onb_extra_store",
         commerceContext: comCtx,
         messages: [
-          btns(
-            `✅ Point de vente *${store.name}* ajouté !\n\nSouhaitez-vous en ajouter un autre ?`,
-            [
-              { id: COM_BUTTONS.yes, label: "✅ Oui" },
-              { id: COM_BUTTONS.no, label: "❌ Non, continuer" },
-            ],
-          ),
+          btns(`✅ *${store.name}* ajoutée !\nAutre boutique ?`, [
+            { id: COM_BUTTONS.yes, label: "✅ Oui" },
+            { id: COM_BUTTONS.no, label: "❌ Non, continuer" },
+          ]),
         ],
       };
     }
     return {
       step: "com_onb_extra_store_name",
       commerceContext: comCtx,
-      messages: [txt("Quel est le nom de cette boutique ?")],
+      messages: [txt("Nom de l'autre boutique ?")],
     };
   }
 
   if (step === "com_onb_catalog_mode") {
-    if (isSkip(flat, action)) {
+    if (isSkip(flat, action) || flat === "3") {
       return {
         step: "com_onb_init_cash",
         commerceContext: comCtx,
         messages: [
-          btns(
-            "Combien d'argent en *espèces* avez-vous actuellement en caisse ? *(ex : 50 000, ou Passer si inconnu)*",
-            [{ id: COM_BUTTONS.skip, label: "⏭️ Passer" }],
-          ),
+          btns("Espèces en caisse actuellement ?", [
+            { id: COM_BUTTONS.skip, label: "⏭️ Passer" },
+          ]),
         ],
       };
     }
-    if (action === COM_BUTTONS.catChat || flat.includes("un par un")) {
+    if (action === COM_BUTTONS.catChat || flat === "1" || flat.includes("un par un")) {
       return {
         step: "com_onb_catalog_single",
         commerceContext: comCtx,
         messages: [
-          btns(
-            "Envoyez votre produit avec son prix *(ex : Riz 18000 sac, ou Savon 750)*.",
-            [{ id: COM_BUTTONS.skip, label: "⏭️ Passer" }],
-          ),
+          btns("Produit et prix ? *(Riz 18000)*", [
+            { id: COM_BUTTONS.skip, label: "⏭️ Passer" },
+          ]),
         ],
       };
     }
@@ -787,10 +761,9 @@ async function handleOnboardingStep(
       step: "com_onb_catalog_input",
       commerceContext: comCtx,
       messages: [
-        btns(
-          "Envoyez votre liste de produits (texte, vocal 🎙️, photo 📸 ou PDF 📄).\nExemple :\n*Riz : 18000, stock 10 sac*\n*Huile : 1500, stock 24 bouteille*",
-          [{ id: COM_BUTTONS.skip, label: "⏭️ Passer" }],
-        ),
+        btns("Envoyez votre liste produits", [
+          { id: COM_BUTTONS.skip, label: "⏭️ Passer" },
+        ]),
       ],
     };
   }
@@ -801,10 +774,9 @@ async function handleOnboardingStep(
         step: "com_onb_init_cash",
         commerceContext: comCtx,
         messages: [
-          btns(
-            "Combien d'argent en *espèces* avez-vous actuellement en caisse ? *(ex : 50 000, ou Passer si inconnu)*",
-            [{ id: COM_BUTTONS.skip, label: "⏭️ Passer" }],
-          ),
+          btns("Espèces en caisse actuellement ?", [
+            { id: COM_BUTTONS.skip, label: "⏭️ Passer" },
+          ]),
         ],
       };
     }
@@ -821,10 +793,9 @@ async function handleOnboardingStep(
         step,
         commerceContext: comCtx,
         messages: [
-          btns(
-            "Je n'ai pas pu lire de produit. Essayez par exemple :\n*Riz 18000 10 sac*",
-            [{ id: COM_BUTTONS.skip, label: "⏭️ Passer" }],
-          ),
+          btns("Produit non reconnu. Ex : *Riz 18000*", [
+            { id: COM_BUTTONS.skip, label: "⏭️ Passer" },
+          ]),
         ],
       };
     }
@@ -834,30 +805,27 @@ async function handleOnboardingStep(
       .slice(0, 12)
       .map(
         (it, i) =>
-          `${i + 1}. *${it.name}* — Vente: ${formatMoney(it.sellPrice, "XAF")}` +
-          (it.initialStock !== null ? ` · Stock: ${it.initialStock} ${it.unit}` : ` · Unité: ${it.unit}`),
+          `${i + 1}. *${it.name}* — ${formatMoney(it.sellPrice, "XAF")}` +
+          (it.initialStock !== null ? ` · Stock: ${it.initialStock} ${it.unit}` : ` · ${it.unit}`),
       );
     if (extracted.length > 12) {
-      previewLines.push(`… et ${extracted.length - 12} autre(s) produit(s).`);
+      previewLines.push(`… +${extracted.length - 12} autre(s).`);
     }
 
     return {
       step: "com_onb_catalog_confirm",
       commerceContext: comCtx,
       messages: [
-        btns(
-          `📦 *${extracted.length} produit(s) détecté(s) :*\n\n${previewLines.join("\n")}\n\nValider l'importation ?`,
-          [
-            { id: COM_BUTTONS.confirm, label: "✅ Importer" },
-            { id: COM_BUTTONS.cancel, label: "❌ Recommencer" },
-          ],
-        ),
+        btns(`📦 *${extracted.length} produit(s) :*\n${previewLines.join("\n")}\n\nImporter ?`, [
+          { id: COM_BUTTONS.confirm, label: "✅ Importer" },
+          { id: COM_BUTTONS.cancel, label: "❌ Recommencer" },
+        ]),
       ],
     };
   }
 
   if (step === "com_onb_catalog_confirm") {
-    if (isYes(flat, action) && onb.storeId && onb.catalogItems?.length) {
+    if ((isYes(flat, action) || flat === "1") && onb.storeId && onb.catalogItems?.length) {
       let imported = 0;
       for (const item of onb.catalogItems) {
         try {
@@ -880,10 +848,9 @@ async function handleOnboardingStep(
         step: "com_onb_init_cash",
         commerceContext: comCtx,
         messages: [
-          btns(
-            `✅ *${imported} produit(s)* ajouté(s) au catalogue !\n\nCombien d'argent en *espèces* avez-vous actuellement en caisse ? *(ou Passer si inconnu)*`,
-            [{ id: COM_BUTTONS.skip, label: "⏭️ Passer" }],
-          ),
+          btns(`✅ *${imported} produit(s)* importé(s).\nEspèces en caisse actuellement ?`, [
+            { id: COM_BUTTONS.skip, label: "⏭️ Passer" },
+          ]),
         ],
       };
     }
@@ -891,7 +858,7 @@ async function handleOnboardingStep(
       step: "com_onb_catalog_input",
       commerceContext: comCtx,
       messages: [
-        btns("Renvoyez votre liste de produits ou cliquez Passer.", [
+        btns("Envoyez votre liste produits", [
           { id: COM_BUTTONS.skip, label: "⏭️ Passer" },
         ]),
       ],
@@ -906,7 +873,7 @@ async function handleOnboardingStep(
           step: "com_onb_init_cash",
           commerceContext: comCtx,
           messages: [
-            btns("Indiquez un montant valide *(ex : 50 000)* ou cliquez Passer.", [
+            btns("Montant invalide. *(ex : 50 000)*", [
               { id: COM_BUTTONS.skip, label: "⏭️ Passer" },
             ]),
           ],
@@ -918,10 +885,9 @@ async function handleOnboardingStep(
       step: "com_onb_init_momo",
       commerceContext: comCtx,
       messages: [
-        btns(
-          "Quel est votre solde *Mobile Money* professionnel ? *(ou Passer si non renseigné)*",
-          [{ id: COM_BUTTONS.skip, label: "⏭️ Passer" }],
-        ),
+        btns("Solde Mobile Money pro ?", [
+          { id: COM_BUTTONS.skip, label: "⏭️ Passer" },
+        ]),
       ],
     };
   }
@@ -941,10 +907,9 @@ async function handleOnboardingStep(
       step: "com_onb_init_debts",
       commerceContext: comCtx,
       messages: [
-        btns(
-          "Avez-vous déjà des clients qui vous doivent de l'argent ? *(ex : Paul 15 000, ou Passer)*",
-          [{ id: COM_BUTTONS.skip, label: "⏭️ Passer" }],
-        ),
+        btns("Dettes clients ? *(Paul 15000)*", [
+          { id: COM_BUTTONS.skip, label: "⏭️ Passer" },
+        ]),
       ],
     };
   }
@@ -967,10 +932,9 @@ async function handleOnboardingStep(
       step: "com_onb_team",
       commerceContext: comCtx,
       messages: [
-        btns(
-          "Souhaitez-vous inviter un vendeur sur WhatsApp ? *(ex : Jean 237699001122, ou Passer)*",
-          [{ id: COM_BUTTONS.skip, label: "⏭️ Passer" }],
-        ),
+        btns("Inviter vendeur ? *(Jean 2376...)*", [
+          { id: COM_BUTTONS.skip, label: "⏭️ Passer" },
+        ]),
       ],
     };
   }
@@ -992,8 +956,8 @@ async function handleOnboardingStep(
           }).catch(() => null);
           if (inviteRes) {
             inviteBanner = inviteRes.whatsappInviteSent
-              ? `📩 *${inviteRes.member.displayName}* (${inviteRes.member.phone}) a bien reçu son invitation WhatsApp !\n\n`
-              : `👥 *${inviteRes.member.displayName}* (${inviteRes.member.phone}) a été ajouté(e). S'il/elle n'a pas encore écrit au bot (règle WhatsApp 24h), partagez-lui ce lien :\n${inviteRes.inviteWaLink}\n\n`;
+              ? `📩 *${inviteRes.member.displayName}* invité(e) !\n\n`
+              : `👥 *${inviteRes.member.displayName}* ajouté(e) : ${inviteRes.inviteWaLink}\n\n`;
           }
         }
       }
@@ -1010,15 +974,7 @@ async function handleOnboardingStep(
       step: "com_home",
       commerceContext: comCtx,
       messages: [
-        txt(
-          `${inviteBanner}` +
-            "🎉 *Votre espace commercial est prêt !*\n\n" +
-            "Vous pouvez me parler ou envoyer un vocal comme à un assistant :\n" +
-            "• _« J'ai vendu 3 sacs de riz à 18 000 »_\n" +
-            "• _« J'ai dépensé 3 000 pour le transport »_\n" +
-            "• _« Combien de sacs de riz me reste-t-il ? »_\n" +
-            "• _« Quel est mon bilan aujourd'hui ? »_",
-        ),
+        txt(`${inviteBanner}🎉 *Votre espace commercial est prêt !*`),
         ...formatCommerceMenu(resolved),
       ],
     };
@@ -1082,6 +1038,9 @@ function isDirectConstrainedPendingAnswer(
 ): boolean {
   if (action) return true;
   const field = getPendingAwaitingField(op);
+  if (op.kind === "batch") {
+    return isYes(flat, action) || isNo(flat, action) || ["1", "2"].includes(flat.trim());
+  }
   if (field) {
     if (
       field === "unit_price" ||
@@ -1099,10 +1058,18 @@ function isDirectConstrainedPendingAnswer(
       return canonWaPhoneDigits(text).length >= 8 && !/[a-z]{3,}/i.test(text);
     }
     if (field === "confirm") {
-      return isYes(flat, action) || isNo(flat, action) || flat === "modifier";
+      return (
+        isYes(flat, action) ||
+        isNo(flat, action) ||
+        flat === "modifier" ||
+        ["1", "2", "3"].includes(flat.trim())
+      );
     }
     if (field === "edit_field") {
-      return ["1", "2", "3", "4"].includes(flat) || ["quantite", "prix", "remise", "client"].includes(flat);
+      return (
+        ["1", "2", "3", "4"].includes(flat.trim()) ||
+        ["quantite", "prix", "remise", "client"].some((k) => flat.includes(k))
+      );
     }
     if (field === "edit_value" && op.kind === "sale" && op.editField !== "customer_name") {
       return parseFrenchNumber(text) !== null;
@@ -1114,7 +1081,25 @@ function isDirectConstrainedPendingAnswer(
       );
     }
     if (field === "role") {
-      return flat.includes("vendeur") || flat.includes("responsable") || flat.includes("manager");
+      return (
+        ["1", "2"].includes(flat.trim()) ||
+        flat.includes("vendeur") ||
+        flat.includes("responsable") ||
+        flat.includes("manager")
+      );
+    }
+    if (field === "reason") {
+      return (
+        ["1", "2", "3"].includes(flat.trim()) ||
+        isSkip(flat, action) ||
+        flat.includes("comptage") ||
+        flat.includes("inventaire") ||
+        flat.includes("casse") ||
+        flat.includes("perte")
+      );
+    }
+    if (field === "to_store") {
+      return /^\d{1,2}$/.test(flat.trim());
     }
   }
   return false;
@@ -1187,8 +1172,16 @@ async function handlePendingOp(
 
   const { userId, text, action } = input;
   const flat = deaccentLower(text);
+  const awaitingField = getPendingAwaitingField(op);
 
-  if (action === COM_BUTTONS.cancel || flat === "annuler") {
+  if (
+    action === COM_BUTTONS.cancel ||
+    flat === "annuler" ||
+    ((awaitingField === "confirm" || op.kind === "batch") &&
+      (isNo(flat, action) ||
+        (op.kind === "sale" && flat === "3") ||
+        (op.kind !== "sale" && flat === "2")))
+  ) {
     comCtx.pendingOp = undefined;
     return {
       step: "com_home",
@@ -1198,8 +1191,7 @@ async function handlePendingOp(
   }
 
   // Compréhension du contexte (DeepSeek + règles) : si l'utilisateur change
-  // d'action en pleine question (ex : passe d'une dette à une nouvelle vente),
-  // on bascule proprement vers sa nouvelle demande.
+  // d'action en pleine question, on bascule proprement vers sa nouvelle demande.
   const switched = await trySwitchContextFromPending(input, ctx, store, comCtx, op);
   if (switched) {
     return switched;
@@ -1213,7 +1205,7 @@ async function handlePendingOp(
         return {
           step: "com_pending",
           commerceContext: comCtx,
-          messages: [txt("Indiquez un prix unitaire valide *(ex : 12 000)*.")],
+          messages: [txt("Prix unitaire invalide ?")],
         };
       }
       const idx = op.pendingItemIndex ?? 0;
@@ -1241,7 +1233,7 @@ async function handlePendingOp(
           step: "com_pending",
           commerceContext: comCtx,
           messages: [
-            btns("Comment le client a-t-il payé ?", [
+            btns(`Total *${formatMoney(total, store.currency)}* — comment payé ?`, [
               { id: COM_BUTTONS.payCash, label: "💵 Espèces" },
               { id: COM_BUTTONS.payMomo, label: "📱 Mobile Money" },
               { id: COM_BUTTONS.payCredit, label: "📝 À crédit" },
@@ -1259,7 +1251,7 @@ async function handlePendingOp(
         return {
           step: "com_pending",
           commerceContext: comCtx,
-          messages: [txt("Indiquez le prénom ou nom du client pour enregistrer son crédit.")],
+          messages: [txt("Nom du client (crédit) ?")],
         };
       }
       op.customerName = sanitizeText(text, 80);
@@ -1268,16 +1260,29 @@ async function handlePendingOp(
     }
 
     if (op.awaitingField === "edit_field") {
-      if (flat.includes("quantite") || flat === "1") op.editField = "quantity";
-      else if (flat.includes("prix") || flat === "2") op.editField = "unit_price";
-      else if (flat.includes("remise") || flat === "3") op.editField = "discount";
-      else if (flat.includes("client") || flat === "4") op.editField = "customer_name";
-      else {
+      if (action === COM_BUTTONS.editQty || flat.includes("quantite") || flat === "1") {
+        op.editField = "quantity";
+      } else if (action === COM_BUTTONS.editPrice || flat.includes("prix") || flat === "2") {
+        op.editField = "unit_price";
+      } else if (
+        action === COM_BUTTONS.editClient ||
+        flat.includes("client") ||
+        flat === "3" ||
+        flat === "4"
+      ) {
+        op.editField = "customer_name";
+      } else if (flat.includes("remise")) {
+        op.editField = "discount";
+      } else {
         return {
           step: "com_pending",
           commerceContext: comCtx,
           messages: [
-            txt("Que souhaitez-vous modifier ? Répondez par :\n1. Quantité\n2. Prix unitaire\n3. Remise\n4. Client"),
+            btns("Que modifier ?", [
+              { id: COM_BUTTONS.editQty, label: "🔢 Quantité" },
+              { id: COM_BUTTONS.editPrice, label: "💵 Prix" },
+              { id: COM_BUTTONS.editClient, label: "👤 Client" },
+            ]),
           ],
         };
       }
@@ -1286,7 +1291,7 @@ async function handlePendingOp(
       return {
         step: "com_pending",
         commerceContext: comCtx,
-        messages: [txt("Indiquez la nouvelle valeur :")],
+        messages: [txt("Nouvelle valeur ?")],
       };
     }
 
@@ -1305,11 +1310,11 @@ async function handlePendingOp(
         if (op.editField === "quantity" && op.items[0] && val > 0) op.items[0].quantity = val;
         if (op.editField === "unit_price" && op.items[0]) op.items[0].unitPrice = val;
         if (op.editField === "discount") op.discountAmount = val;
-        // Recalculer le paiement unique le cas échéant
-        const newTotal = op.items.reduce(
-          (acc, it) => acc + it.quantity * (it.unitPrice ?? 0) - (it.discountAmount ?? 0),
-          0,
-        ) - (op.discountAmount ?? 0);
+        const newTotal =
+          op.items.reduce(
+            (acc, it) => acc + it.quantity * (it.unitPrice ?? 0) - (it.discountAmount ?? 0),
+            0,
+          ) - (op.discountAmount ?? 0);
         if (op.payments.length === 1) {
           op.payments[0].amount = Math.max(0, roundMoney(newTotal, store.currency));
         }
@@ -1320,18 +1325,22 @@ async function handlePendingOp(
     }
 
     if (op.awaitingField === "confirm") {
-      if (action === COM_BUTTONS.edit || flat === "modifier") {
+      if (action === COM_BUTTONS.edit || flat === "modifier" || flat === "2") {
         op.awaitingField = "edit_field";
         comCtx.pendingOp = op;
         return {
           step: "com_pending",
           commerceContext: comCtx,
           messages: [
-            txt("Que souhaitez-vous modifier ?\n1. Quantité\n2. Prix unitaire\n3. Remise\n4. Nom du client"),
+            btns("Que modifier ?", [
+              { id: COM_BUTTONS.editQty, label: "🔢 Quantité" },
+              { id: COM_BUTTONS.editPrice, label: "💵 Prix" },
+              { id: COM_BUTTONS.editClient, label: "👤 Client" },
+            ]),
           ],
         };
       }
-      if (isYes(flat, action)) {
+      if (isYes(flat, action) || flat === "1") {
         return executePendingSale(op, store, userId, comCtx);
       }
       return {
@@ -1350,24 +1359,68 @@ async function handlePendingOp(
 
   // ---- ACHAT EN COURS ----
   if (op.kind === "purchase") {
+    const buildPurchaseRecap = (method: PaymentMethodKind) => {
+      const total = roundMoney(
+        op.items.reduce((acc, it) => acc + it.quantity * (it.unitCost ?? 0), 0) +
+          (op.transportFee ?? 0),
+        store.currency,
+      );
+      return btns(
+        `🚚 *Achat (${store.storeName})*\n` +
+          op.items
+            .map(
+              (it) =>
+                `• ${it.quantity} ${it.unit} × *${it.productName}* à ${formatMoney(it.unitCost ?? 0, store.currency)}`,
+            )
+            .join("\n") +
+          (op.transportFee ? `\n• Transport : ${formatMoney(op.transportFee, store.currency)}` : "") +
+          (op.supplierName ? `\n• Fournisseur : *${op.supplierName}*` : "") +
+          `\n\n💰 *Total : ${formatMoney(total, store.currency)}* (${friendlyMethodLabel(method)})\nConfirmer ?`,
+        [
+          { id: COM_BUTTONS.confirm, label: "✅ Confirmer" },
+          { id: COM_BUTTONS.cancel, label: "❌ Annuler" },
+        ],
+      );
+    };
+
     if (op.awaitingField === "unit_cost") {
       const cost = parseFrenchNumber(text);
       if (cost === null || cost < 0) {
         return {
           step: "com_pending",
           commerceContext: comCtx,
-          messages: [txt("Indiquez le prix d'achat unitaire *(ex : 8 000)*.")],
+          messages: [txt("Coût unitaire invalide ?")],
         };
       }
       const idx = op.pendingItemIndex ?? 0;
       if (op.items[idx]) op.items[idx].unitCost = cost;
+      const nextMissing = op.items.findIndex((it) => it.unitCost === undefined);
+      if (nextMissing !== -1) {
+        op.pendingItemIndex = nextMissing;
+        comCtx.pendingOp = op;
+        return {
+          step: "com_pending",
+          commerceContext: comCtx,
+          messages: [txt(`Coût unitaire : *${op.items[nextMissing].productName}* ?`)],
+        };
+      }
+      op.pendingItemIndex = undefined;
+      if (op.paymentMethod) {
+        op.awaitingField = "confirm";
+        comCtx.pendingOp = op;
+        return {
+          step: "com_pending",
+          commerceContext: comCtx,
+          messages: [buildPurchaseRecap(op.paymentMethod)],
+        };
+      }
       op.awaitingField = "payment_method";
       comCtx.pendingOp = op;
       return {
         step: "com_pending",
         commerceContext: comCtx,
         messages: [
-          btns("Comment avez-vous payé cet achat ?", [
+          btns("Comment payé cet achat ?", [
             { id: COM_BUTTONS.payCash, label: "💵 Espèces" },
             { id: COM_BUTTONS.payMomo, label: "📱 Mobile Money" },
             { id: COM_BUTTONS.payCredit, label: "📝 À crédit" },
@@ -1383,7 +1436,7 @@ async function handlePendingOp(
           step: "com_pending",
           commerceContext: comCtx,
           messages: [
-            btns("Comment avez-vous réglé ce fournisseur ?", [
+            btns("Comment payé cet achat ?", [
               { id: COM_BUTTONS.payCash, label: "💵 Espèces" },
               { id: COM_BUTTONS.payMomo, label: "📱 Mobile Money" },
               { id: COM_BUTTONS.payCredit, label: "📝 À crédit" },
@@ -1393,85 +1446,82 @@ async function handlePendingOp(
       }
       op.paymentMethod = m;
       op.awaitingField = "confirm";
-      const total = roundMoney(
-        op.items.reduce((acc, it) => acc + it.quantity * (it.unitCost ?? 0), 0) +
-          (op.transportFee ?? 0),
-        store.currency,
-      );
       comCtx.pendingOp = op;
       return {
         step: "com_pending",
         commerceContext: comCtx,
-        messages: [
-          btns(
-            `🚚 *Récapitulatif d'achat (${store.storeName})*\n` +
-              op.items
-                .map(
-                  (it) =>
-                    `• ${it.quantity} ${it.unit} × *${it.productName}* à ${formatMoney(it.unitCost ?? 0, store.currency)}`,
-                )
-                .join("\n") +
-              (op.transportFee ? `\n• Frais transport : ${formatMoney(op.transportFee, store.currency)}` : "") +
-              (op.supplierName ? `\n• Fournisseur : *${op.supplierName}*` : "") +
-              `\n\n💰 *Total : ${formatMoney(total, store.currency)}* (${friendlyMethodLabel(m)})\nConfirmer l'entrée en stock ?`,
-            [
-              { id: COM_BUTTONS.confirm, label: "✅ Confirmer" },
-              { id: COM_BUTTONS.cancel, label: "❌ Annuler" },
-            ],
-          ),
-        ],
+        messages: [buildPurchaseRecap(m)],
       };
     }
 
-    if (op.awaitingField === "confirm" && isYes(flat, action)) {
-      const created = await createPurchase(userId, {
-        storeId: store.storeId,
-        items: op.items.map((it) => ({
-          productId: it.productId,
-          productName: it.productName,
-          quantity: it.quantity,
-          unit: it.unit,
-          unitCost: it.unitCost ?? 0,
-        })),
-        supplierName: op.supplierName,
-        transportFee: op.transportFee,
-        paymentMethod: op.paymentMethod ?? "cash",
-        paidAmount: op.paidAmount,
-        idempotencyKey: op.idempotencyKey,
-      });
-      comCtx.pendingOp = undefined;
+    if (op.awaitingField === "confirm") {
+      if (isYes(flat, action) || flat === "1") {
+        const created = await createPurchase(userId, {
+          storeId: store.storeId,
+          items: op.items.map((it) => ({
+            productId: it.productId,
+            productName: it.productName,
+            quantity: it.quantity,
+            unit: it.unit,
+            unitCost: it.unitCost ?? 0,
+          })),
+          supplierName: op.supplierName,
+          transportFee: op.transportFee,
+          paymentMethod: op.paymentMethod ?? "cash",
+          paidAmount: op.paidAmount,
+          idempotencyKey: op.idempotencyKey,
+        });
+        comCtx.pendingOp = undefined;
+        return {
+          step: "com_home",
+          commerceContext: comCtx,
+          messages: [
+            btns(
+              `✅ *Achat enregistré !* (${created.purchaseNumber})\n` +
+                `💰 Total : *${formatMoney(created.totalAmount, store.currency)}*` +
+                (created.debtAmount > 0
+                  ? `\n📝 Dette : *${formatMoney(created.debtAmount, store.currency)}*`
+                  : ""),
+              [{ id: COM_BUTTONS.home, label: "🏪 Menu Commerce" }],
+            ),
+          ],
+        };
+      }
       return {
-        step: "com_home",
+        step: "com_pending",
         commerceContext: comCtx,
-        messages: [
-          btns(
-            `✅ *Achat enregistré !* (${created.purchaseNumber})\n` +
-              `💰 Total : *${formatMoney(created.totalAmount, store.currency)}*\n` +
-              `📦 Stock mis à jour automatiquement.` +
-              (created.debtAmount > 0
-                ? `\n📝 Dette fournisseur : *${formatMoney(created.debtAmount, store.currency)}*`
-                : ""),
-            [{ id: COM_BUTTONS.home, label: "🏪 Menu Commerce" }],
-          ),
-        ],
+        messages: [buildPurchaseRecap(op.paymentMethod ?? "cash")],
       };
     }
   }
 
   // ---- DÉPENSE EN COURS ----
   if (op.kind === "expense") {
+    const buildExpenseRecap = () =>
+      btns(
+        `🧾 *Dépense (${store.storeName})*\n• ${op.categoryName ?? "Divers"} : *${formatMoney(op.amount ?? 0, store.currency)}*\n• ${friendlyMethodLabel(op.paymentMethod ?? "cash")}\n\nConfirmer ?`,
+        [
+          { id: COM_BUTTONS.confirm, label: "✅ Confirmer" },
+          { id: COM_BUTTONS.cancel, label: "❌ Annuler" },
+        ],
+      );
+
     if (op.awaitingField === "amount") {
       const amt = parseFrenchNumber(text);
       if (amt === null || amt <= 0) {
         return {
           step: "com_pending",
           commerceContext: comCtx,
-          messages: [txt("Combien avez-vous dépensé ? *(ex : 3 000)*")],
+          messages: [txt("Montant de la dépense ?")],
         };
       }
       op.amount = amt;
       op.awaitingField = op.categoryName ? "confirm" : "category";
       comCtx.pendingOp = op;
+      if (op.awaitingField === "confirm") {
+        return { step: "com_pending", commerceContext: comCtx, messages: [buildExpenseRecap()] };
+      }
+      return { step: "com_pending", commerceContext: comCtx, messages: [txt("Quel motif ? *(Transport, Loyer)*")] };
     }
     if (op.awaitingField === "category") {
       op.categoryName = sanitizeText(text, 60) || "Divers";
@@ -1481,52 +1531,60 @@ async function handlePendingOp(
       return {
         step: "com_pending",
         commerceContext: comCtx,
-        messages: [
-          btns(
-            `🧾 *Récapitulatif dépense (${store.storeName})*\n• Catégorie : *${op.categoryName}*\n• Montant : *${formatMoney(op.amount ?? 0, store.currency)}*\n• Paiement : ${friendlyMethodLabel(op.paymentMethod ?? "cash")}\n\nConfirmer ?`,
-            [
-              { id: COM_BUTTONS.confirm, label: "✅ Confirmer" },
-              { id: COM_BUTTONS.cancel, label: "❌ Annuler" },
-            ],
-          ),
-        ],
+        messages: [buildExpenseRecap()],
       };
     }
-    if (op.awaitingField === "confirm" && isYes(flat, action)) {
-      const res = await createExpense(userId, {
-        storeId: store.storeId,
-        amount: op.amount ?? 0,
-        categoryName: op.categoryName,
-        description: op.description,
-        paymentMethod: op.paymentMethod ?? "cash",
-        idempotencyKey: op.idempotencyKey,
-      });
-      comCtx.pendingOp = undefined;
+    if (op.awaitingField === "confirm") {
+      if (isYes(flat, action) || flat === "1") {
+        const res = await createExpense(userId, {
+          storeId: store.storeId,
+          amount: op.amount ?? 0,
+          categoryName: op.categoryName,
+          description: op.description,
+          paymentMethod: op.paymentMethod ?? "cash",
+          idempotencyKey: op.idempotencyKey,
+        });
+        comCtx.pendingOp = undefined;
+        return {
+          step: "com_home",
+          commerceContext: comCtx,
+          messages: [
+            btns(
+              `✅ *Dépense enregistrée !*\n• ${res.category.name} : *${formatMoney(res.expense.amount, store.currency)}*` +
+                (res.cashBalanceAfter !== null
+                  ? `\n💵 Solde : ${formatMoney(res.cashBalanceAfter, store.currency)}`
+                  : ""),
+              [{ id: COM_BUTTONS.home, label: "🏪 Menu Commerce" }],
+            ),
+          ],
+        };
+      }
       return {
-        step: "com_home",
+        step: "com_pending",
         commerceContext: comCtx,
-        messages: [
-          btns(
-            `✅ *Dépense enregistrée !*\n• ${res.category.name} : *${formatMoney(res.expense.amount, store.currency)}*` +
-              (res.cashBalanceAfter !== null
-                ? `\n💵 Nouveau solde caisse : ${formatMoney(res.cashBalanceAfter, store.currency)}`
-                : ""),
-            [{ id: COM_BUTTONS.home, label: "🏪 Menu Commerce" }],
-          ),
-        ],
+        messages: [buildExpenseRecap()],
       };
     }
   }
 
   // ---- RETRAIT PERSONNEL ----
   if (op.kind === "owner_withdrawal") {
+    const buildWithdrawalRecap = () =>
+      btns(
+        `💼 *Retrait (${store.storeName})*\n• Montant : *${formatMoney(op.amount ?? 0, store.currency)}*\n\nConfirmer ?`,
+        [
+          { id: COM_BUTTONS.confirm, label: "✅ Confirmer" },
+          { id: COM_BUTTONS.cancel, label: "❌ Annuler" },
+        ],
+      );
+
     if (op.awaitingField === "amount") {
       const amt = parseFrenchNumber(text);
       if (amt === null || amt <= 0) {
         return {
           step: "com_pending",
           commerceContext: comCtx,
-          messages: [txt("Quel montant avez-vous retiré ?")],
+          messages: [txt("Montant du retrait personnel ?")],
         };
       }
       op.amount = amt;
@@ -1535,40 +1593,48 @@ async function handlePendingOp(
       return {
         step: "com_pending",
         commerceContext: comCtx,
-        messages: [
-          btns(
-            `💼 *Retrait personnel (${store.storeName})*\n• Montant : *${formatMoney(amt, store.currency)}*\n*(Note : ce retrait diminue la caisse sans fausser votre bénéfice commercial.)*\n\nConfirmer ?`,
-            [
-              { id: COM_BUTTONS.confirm, label: "✅ Confirmer" },
-              { id: COM_BUTTONS.cancel, label: "❌ Annuler" },
-            ],
-          ),
-        ],
+        messages: [buildWithdrawalRecap()],
       };
     }
-    if (op.awaitingField === "confirm" && isYes(flat, action)) {
-      const res = await recordOwnerWithdrawal(userId, {
-        storeId: store.storeId,
-        amount: op.amount ?? 0,
-        paymentMethod: op.paymentMethod ?? "cash",
-        reason: op.reason,
-      });
-      comCtx.pendingOp = undefined;
+    if (op.awaitingField === "confirm") {
+      if (isYes(flat, action) || flat === "1") {
+        const res = await recordOwnerWithdrawal(userId, {
+          storeId: store.storeId,
+          amount: op.amount ?? 0,
+          paymentMethod: op.paymentMethod ?? "cash",
+          reason: op.reason,
+        });
+        comCtx.pendingOp = undefined;
+        return {
+          step: "com_home",
+          commerceContext: comCtx,
+          messages: [
+            btns(
+              `✅ *Retrait enregistré :* ${formatMoney(res.amount, res.currency)}\n💵 Solde : *${formatMoney(res.balanceAfter, res.currency)}*`,
+              [{ id: COM_BUTTONS.home, label: "🏪 Menu Commerce" }],
+            ),
+          ],
+        };
+      }
       return {
-        step: "com_home",
+        step: "com_pending",
         commerceContext: comCtx,
-        messages: [
-          btns(
-            `✅ *Retrait personnel enregistré :* ${formatMoney(res.amount, res.currency)}\n💵 Nouveau solde : *${formatMoney(res.balanceAfter, res.currency)}*`,
-            [{ id: COM_BUTTONS.home, label: "🏪 Menu Commerce" }],
-          ),
-        ],
+        messages: [buildWithdrawalRecap()],
       };
     }
   }
 
   // ---- RÈGLEMENT DETTE CLIENT ----
   if (op.kind === "debt_payment") {
+    const buildDebtRecap = () =>
+      btns(
+        `💵 *Paiement dette*\n• Client : *${op.customerName}*\n• Montant : *${formatMoney(op.amount ?? 0, store.currency)}*\n\nConfirmer ?`,
+        [
+          { id: COM_BUTTONS.confirm, label: "✅ Confirmer" },
+          { id: COM_BUTTONS.cancel, label: "❌ Annuler" },
+        ],
+      );
+
     if (op.awaitingField === "customer_name") {
       op.customerName = sanitizeText(text, 80);
       if (op.amount === undefined) {
@@ -1577,91 +1643,246 @@ async function handlePendingOp(
         return {
           step: "com_pending",
           commerceContext: comCtx,
-          messages: [txt(`Combien *${op.customerName}* vient-il de vous payer ?`)],
+          messages: [txt(`Montant payé par *${op.customerName}* ?`)],
         };
       }
       op.awaitingField = "confirm";
-    } else if (op.awaitingField === "amount") {
+      comCtx.pendingOp = op;
+      return { step: "com_pending", commerceContext: comCtx, messages: [buildDebtRecap()] };
+    }
+    if (op.awaitingField === "amount") {
       const amt = parseFrenchNumber(text);
       if (amt === null || amt <= 0) {
         return {
           step: "com_pending",
           commerceContext: comCtx,
-          messages: [txt("Indiquez un montant valide.")],
+          messages: [txt("Montant invalide ?")],
         };
       }
       op.amount = amt;
       op.awaitingField = "confirm";
+      comCtx.pendingOp = op;
+      return { step: "com_pending", commerceContext: comCtx, messages: [buildDebtRecap()] };
     }
 
-    if (op.awaitingField === "confirm" && isYes(flat, action)) {
-      const res = await recordDebtPayment(userId, {
-        storeId: store.storeId,
-        customerId: op.customerId,
-        customerName: op.customerName,
-        amount: op.amount ?? 0,
-        paymentMethod: op.paymentMethod ?? "cash",
-      });
-      comCtx.pendingOp = undefined;
-      return {
-        step: "com_home",
-        commerceContext: comCtx,
-        messages: [
-          btns(
-            `✅ *Paiement enregistré pour ${res.customer.name} !*\n` +
-              `• Montant reçu : *${formatMoney(res.paidAmount, res.currency)}*\n` +
-              `• Reste dû : *${formatMoney(res.remainingDebt, res.currency)}*`,
-            [{ id: COM_BUTTONS.home, label: "🏪 Menu Commerce" }],
-          ),
-        ],
-      };
-    }
-
-    comCtx.pendingOp = op;
-    return {
-      step: "com_pending",
-      commerceContext: comCtx,
-      messages: [
-        btns(
-          `💵 *Règlement de dette*\n• Client : *${op.customerName}*\n• Montant reçu : *${formatMoney(op.amount ?? 0, store.currency)}*\n\nConfirmer ?`,
-          [
-            { id: COM_BUTTONS.confirm, label: "✅ Confirmer" },
-            { id: COM_BUTTONS.cancel, label: "❌ Annuler" },
-          ],
-        ),
-      ],
-    };
-  }
-
-  // ---- TRANSFERT DE STOCK ----
-  if (op.kind === "transfer") {
-    if (op.awaitingField === "confirm" && isYes(flat, action)) {
-      if (!op.fromStoreId || !op.toStoreId || !op.productName || !op.quantity) {
+    if (op.awaitingField === "confirm") {
+      if (isYes(flat, action) || flat === "1") {
+        const res = await recordDebtPayment(userId, {
+          storeId: store.storeId,
+          customerId: op.customerId,
+          customerName: op.customerName,
+          amount: op.amount ?? 0,
+          paymentMethod: op.paymentMethod ?? "cash",
+        });
         comCtx.pendingOp = undefined;
         return {
           step: "com_home",
           commerceContext: comCtx,
-          messages: [txt("Informations de transfert incomplètes. Merci de réessayer.")],
+          messages: [
+            btns(
+              `✅ *Paiement reçu (${res.customer.name})*\n• Reçu : *${formatMoney(res.paidAmount, res.currency)}*\n• Reste : *${formatMoney(res.remainingDebt, res.currency)}*`,
+              [{ id: COM_BUTTONS.home, label: "🏪 Menu Commerce" }],
+            ),
+          ],
         };
       }
-      const res = await transferStock(userId, {
-        fromStoreId: op.fromStoreId,
-        toStoreId: op.toStoreId,
-        productName: op.productName,
-        quantity: op.quantity,
-        unit: op.unit,
-      });
-      comCtx.pendingOp = undefined;
       return {
-        step: "com_home",
+        step: "com_pending",
+        commerceContext: comCtx,
+        messages: [buildDebtRecap()],
+      };
+    }
+  }
+
+  // ---- RÈGLEMENT FOURNISSEUR ----
+  if (op.kind === "supplier_payment") {
+    const buildSupRecap = () =>
+      btns(
+        `💵 *Paiement fournisseur*\n• Fournisseur : *${op.supplierName}*\n• Montant : *${formatMoney(op.amount ?? 0, store.currency)}*\n• Mode : ${friendlyMethodLabel(op.paymentMethod ?? "cash")}\n\nConfirmer ?`,
+        [
+          { id: COM_BUTTONS.confirm, label: "✅ Confirmer" },
+          { id: COM_BUTTONS.cancel, label: "❌ Annuler" },
+        ],
+      );
+
+    if (op.awaitingField === "supplier_name") {
+      const supName = sanitizeText(text, 80);
+      if (supName.length < 2) {
+        return { step: "com_pending", commerceContext: comCtx, messages: [txt("Quel fournisseur payer ?")] };
+      }
+      op.supplierName = supName;
+      op.awaitingField = "amount";
+      comCtx.pendingOp = op;
+      return {
+        step: "com_pending",
+        commerceContext: comCtx,
+        messages: [txt(`Montant payé à *${op.supplierName}* ?`)],
+      };
+    }
+    if (op.awaitingField === "amount") {
+      const amt = parseFrenchNumber(text);
+      if (amt === null || amt <= 0) {
+        return { step: "com_pending", commerceContext: comCtx, messages: [txt("Montant invalide ?")] };
+      }
+      op.amount = amt;
+      op.awaitingField = "payment_method";
+      comCtx.pendingOp = op;
+      return {
+        step: "com_pending",
         commerceContext: comCtx,
         messages: [
-          btns(
-            `✅ *Transfert effectué !*\n• ${res.quantityInput} ${res.unitName} de *${res.productName}*\n• De *${res.fromStoreName}* → vers *${res.toStoreName}*\n• Reste en stock source : ${res.sourceRemainingBase}`,
-            [{ id: COM_BUTTONS.home, label: "🏪 Menu Commerce" }],
-          ),
+          btns("Mode de règlement ?", [
+            { id: COM_BUTTONS.payCash, label: "💵 Espèces" },
+            { id: COM_BUTTONS.payMomo, label: "📱 Mobile Money" },
+            { id: COM_BUTTONS.cancel, label: "❌ Annuler" },
+          ]),
         ],
       };
+    }
+    if (op.awaitingField === "payment_method") {
+      const m = parsePaymentMethodInput(flat, action);
+      if (!m || m === "credit") {
+        return {
+          step: "com_pending",
+          commerceContext: comCtx,
+          messages: [
+            btns("Mode de règlement ?", [
+              { id: COM_BUTTONS.payCash, label: "💵 Espèces" },
+              { id: COM_BUTTONS.payMomo, label: "📱 Mobile Money" },
+              { id: COM_BUTTONS.cancel, label: "❌ Annuler" },
+            ]),
+          ],
+        };
+      }
+      op.paymentMethod = m;
+      op.awaitingField = "confirm";
+      comCtx.pendingOp = op;
+      return { step: "com_pending", commerceContext: comCtx, messages: [buildSupRecap()] };
+    }
+    if (op.awaitingField === "confirm") {
+      if (isYes(flat, action) || flat === "1") {
+        const res = await paySupplierDebt(userId, {
+          storeId: store.storeId,
+          supplierId: op.supplierId,
+          supplierName: op.supplierName,
+          amount: op.amount ?? 0,
+          paymentMethod: op.paymentMethod ?? "cash",
+        });
+        comCtx.pendingOp = undefined;
+        return {
+          step: "com_home",
+          commerceContext: comCtx,
+          messages: [
+            btns(
+              `✅ *Fournisseur payé (${res.supplier.name})*\n• Payé : *${formatMoney(res.paidAmount, store.currency)}*\n• Reste : *${formatMoney(res.remainingDebt, store.currency)}*`,
+              [{ id: COM_BUTTONS.home, label: "🏪 Menu Commerce" }],
+            ),
+          ],
+        };
+      }
+      return { step: "com_pending", commerceContext: comCtx, messages: [buildSupRecap()] };
+    }
+  }
+
+  // ---- TRANSFERT DE STOCK ----
+  if (op.kind === "transfer") {
+    const buildTransferRecap = () => {
+      const fromName = ctx.accessibleStores.find((s) => s.storeId === op.fromStoreId)?.storeName ?? "Source";
+      const toName = ctx.accessibleStores.find((s) => s.storeId === op.toStoreId)?.storeName ?? "Destination";
+      return btns(
+        `🔄 *Transfert de stock*\n• ${op.quantity} ${op.unit ?? "pièce"} × *${op.productName}*\n• *${fromName}* → *${toName}*\n\nConfirmer ?`,
+        [
+          { id: COM_BUTTONS.confirm, label: "✅ Confirmer" },
+          { id: COM_BUTTONS.cancel, label: "❌ Annuler" },
+        ],
+      );
+    };
+
+    if (op.awaitingField === "to_store") {
+      const targets = ctx.accessibleStores.filter((s) => s.storeId !== op.fromStoreId);
+      const idx = /^\d{1,2}$/.test(flat.trim()) ? Number.parseInt(flat.trim(), 10) - 1 : -1;
+      const match =
+        idx >= 0 && idx < targets.length
+          ? targets[idx]
+          : targets.find((s) => deaccentLower(s.storeName).includes(flat) && flat.length >= 2);
+      if (!match) {
+        return {
+          step: "com_pending",
+          commerceContext: comCtx,
+          messages: [
+            listMsg(
+              "Vers quelle boutique transférer ?",
+              "Destination",
+              targets.map((s) => ({
+                id: `com_pick_store_${s.storeId}`,
+                label: s.storeName,
+                description: s.businessName,
+              })),
+            ),
+          ],
+        };
+      }
+      op.toStoreId = match.storeId;
+      op.awaitingField = "product";
+      comCtx.pendingOp = op;
+      return { step: "com_pending", commerceContext: comCtx, messages: [txt("Quel produit transférer ?")] };
+    }
+    if (op.awaitingField === "product") {
+      const fromId = op.fromStoreId ?? store.storeId;
+      const prod = await findProductFuzzy(db, fromId, text);
+      if (!prod) {
+        return { step: "com_pending", commerceContext: comCtx, messages: [txt("Produit introuvable. Réessayez ?")] };
+      }
+      op.productName = prod.name;
+      op.unit = prod.baseUnit;
+      op.awaitingField = "quantity";
+      comCtx.pendingOp = op;
+      return {
+        step: "com_pending",
+        commerceContext: comCtx,
+        messages: [txt(`Quelle quantité de *${prod.name}* ?`)],
+      };
+    }
+    if (op.awaitingField === "quantity") {
+      const qty = parseFrenchNumber(text);
+      if (qty === null || qty <= 0) {
+        return { step: "com_pending", commerceContext: comCtx, messages: [txt("Quantité invalide ?")] };
+      }
+      op.quantity = qty;
+      op.awaitingField = "confirm";
+      comCtx.pendingOp = op;
+      return { step: "com_pending", commerceContext: comCtx, messages: [buildTransferRecap()] };
+    }
+    if (op.awaitingField === "confirm") {
+      if (isYes(flat, action) || flat === "1") {
+        if (!op.fromStoreId || !op.toStoreId || !op.productName || !op.quantity) {
+          comCtx.pendingOp = undefined;
+          return {
+            step: "com_home",
+            commerceContext: comCtx,
+            messages: [txt("Transfert incomplet. Réessayez.")],
+          };
+        }
+        const res = await transferStock(userId, {
+          fromStoreId: op.fromStoreId,
+          toStoreId: op.toStoreId,
+          productName: op.productName,
+          quantity: op.quantity,
+          unit: op.unit,
+        });
+        comCtx.pendingOp = undefined;
+        return {
+          step: "com_home",
+          commerceContext: comCtx,
+          messages: [
+            btns(
+              `✅ *Transfert effectué !*\n• ${res.quantityInput} ${res.unitName} *${res.productName}*\n• *${res.fromStoreName}* → *${res.toStoreName}*\n• Reste : ${res.sourceRemainingBase}`,
+              [{ id: COM_BUTTONS.home, label: "🏪 Menu Commerce" }],
+            ),
+          ],
+        };
+      }
+      return { step: "com_pending", commerceContext: comCtx, messages: [buildTransferRecap()] };
     }
   }
 
@@ -1673,7 +1894,7 @@ async function handlePendingOp(
         return {
           step: "com_pending",
           commerceContext: comCtx,
-          messages: [txt("Produit introuvable dans cette boutique. Tapez le nom exact du produit :")],
+          messages: [txt("Produit introuvable. Nom exact ?")],
         };
       }
       op.productId = prod.id;
@@ -1685,9 +1906,7 @@ async function handlePendingOp(
         step: "com_pending",
         commerceContext: comCtx,
         messages: [
-          txt(
-            `Stock actuel de *${prod.name}* : ${prod.inventory?.quantityBase ?? "Non renseigné"} ${prod.baseUnit}.\nQuelle est la *nouvelle quantité réelle* en stock ?`,
-          ),
+          txt(`*${prod.name}* (actuel : ${prod.inventory?.quantityBase ?? "N/A"}) — nouvelle quantité ?`),
         ],
       };
     }
@@ -1697,7 +1916,7 @@ async function handlePendingOp(
         return {
           step: "com_pending",
           commerceContext: comCtx,
-          messages: [txt("Indiquez une quantité physique positive ou 0.")],
+          messages: [txt("Quantité invalide (≥ 0) ?")],
         };
       }
       op.newQuantity = qty;
@@ -1706,11 +1925,27 @@ async function handlePendingOp(
       return {
         step: "com_pending",
         commerceContext: comCtx,
-        messages: [txt("Quel est le *motif* de cet ajustement ? *(ex : Inventaire physique, Casse, Perte)*")],
+        messages: [
+          btns("Motif de l'ajustement ?", [
+            { id: COM_BUTTONS.reasonInv, label: "📋 Comptage" },
+            { id: COM_BUTTONS.reasonBreak, label: "💔 Casse / Perte" },
+            { id: COM_BUTTONS.skip, label: "⏭️ Passer" },
+          ]),
+        ],
       };
     }
     if (op.awaitingField === "reason") {
-      op.reason = sanitizeText(text || "Inventaire physique", 150);
+      let reason = "Inventaire physique";
+      if (action === COM_BUTTONS.reasonInv || flat === "1" || flat.includes("comptage")) {
+        reason = "Inventaire physique";
+      } else if (action === COM_BUTTONS.reasonBreak || flat === "2" || flat.includes("casse") || flat.includes("perte")) {
+        reason = "Casse / Perte";
+      } else if (isSkip(flat, action) || flat === "3") {
+        reason = "Inventaire physique";
+      } else if (text.trim() !== "") {
+        reason = sanitizeText(text, 150) || "Inventaire physique";
+      }
+      op.reason = reason;
       const res = await adjustInventory(userId, {
         storeId: store.storeId,
         productId: op.productId!,
@@ -1740,13 +1975,13 @@ async function handlePendingOp(
       return {
         step: "com_pending",
         commerceContext: comCtx,
-        messages: [txt(`Quel est le *prix de vente* de *${op.name}* ? *(ex : 1 500)*`)],
+        messages: [txt(`Prix de vente : *${op.name}* ?`)],
       };
     }
     if (op.awaitingField === "sell_price") {
       const p = parseFrenchNumber(text);
       if (p === null || p < 0) {
-        return { step: "com_pending", commerceContext: comCtx, messages: [txt("Indiquez un prix valide.")] };
+        return { step: "com_pending", commerceContext: comCtx, messages: [txt("Prix de vente invalide ?")] };
       }
       op.sellPrice = p;
       op.awaitingField = "cost_price";
@@ -1755,7 +1990,7 @@ async function handlePendingOp(
         step: "com_pending",
         commerceContext: comCtx,
         messages: [
-          btns("Quel est le *prix d'achat* unitaire ? *(ou cliquez Passer)*", [
+          btns("Prix d'achat unitaire ?", [
             { id: COM_BUTTONS.skip, label: "⏭️ Passer" },
           ]),
         ],
@@ -1772,7 +2007,7 @@ async function handlePendingOp(
         step: "com_pending",
         commerceContext: comCtx,
         messages: [
-          btns("Combien en avez-vous en *stock* actuellement ? *(ex : 20, ou Passer)*", [
+          btns("Quantité en stock ?", [
             { id: COM_BUTTONS.skip, label: "⏭️ Passer" },
           ]),
         ],
@@ -1797,7 +2032,7 @@ async function handlePendingOp(
         commerceContext: comCtx,
         messages: [
           btns(
-            `✅ *Produit ajouté !*\n• *${created.name}* — Vente : ${formatMoney(created.sellPrice, store.currency)}` +
+            `✅ *Produit ajouté !*\n• *${created.name}* : ${formatMoney(created.sellPrice, store.currency)}` +
               (created.inventory?.quantityBase !== null && created.inventory?.quantityBase !== undefined
                 ? ` · Stock : ${created.inventory.quantityBase} ${created.baseUnit}`
                 : ""),
@@ -1819,7 +2054,7 @@ async function handlePendingOp(
         return {
           step: "com_pending",
           commerceContext: comCtx,
-          messages: [txt("Combien d'argent avez-vous compté physiquement en caisse ? *(ex : 45 000)*")],
+          messages: [txt("Espèces comptées en caisse ?")],
         };
       }
       const res = await closeCashSession(userId, {
@@ -1831,16 +2066,16 @@ async function handlePendingOp(
       comCtx.pendingOp = undefined;
       const ecartLine =
         Math.abs(res.discrepancy) < 0.01
-          ? "✅ Aucun écart : la caisse correspond parfaitement !"
+          ? "✅ Aucun écart."
           : res.discrepancy < 0
-            ? `⚠️ *Écart détecté (Manquant) :* -${formatMoney(Math.abs(res.discrepancy), store.currency)}`
-            : `ℹ️ *Écart détecté (Excédent) :* +${formatMoney(res.discrepancy, store.currency)}`;
+            ? `⚠️ Manquant : -${formatMoney(Math.abs(res.discrepancy), store.currency)}`
+            : `ℹ️ Excédent : +${formatMoney(res.discrepancy, store.currency)}`;
       return {
         step: "com_home",
         commerceContext: comCtx,
         messages: [
           btns(
-            `🔒 *Caisse fermée (${store.storeName})*\n• Solde théorique : ${formatMoney(res.theoreticalBalance, store.currency)}\n• Montant compté : ${formatMoney(res.physicalBalance, store.currency)}\n\n${ecartLine}`,
+            `🔒 *Caisse fermée*\n• Théorique : ${formatMoney(res.theoreticalBalance, store.currency)}\n• Compté : ${formatMoney(res.physicalBalance, store.currency)}\n${ecartLine}`,
             [{ id: COM_BUTTONS.home, label: "🏪 Menu Commerce" }],
           ),
         ],
@@ -1864,7 +2099,7 @@ async function handlePendingOp(
             step: "com_pending",
             commerceContext: comCtx,
             messages: [
-              btns(`Quel rôle attribuer à *${op.name}* (${op.phone}) ?`, [
+              btns(`Quel rôle pour *${op.name}* ?`, [
                 { id: "com_role_seller", label: "🛒 Vendeur" },
                 { id: "com_role_manager", label: "🔑 Responsable" },
               ]),
@@ -1878,7 +2113,7 @@ async function handlePendingOp(
       return {
         step: "com_pending",
         commerceContext: comCtx,
-        messages: [txt(`Quel est le *numéro WhatsApp* de *${op.name}* ? *(ex : 237699001122)*`)],
+        messages: [txt(`Numéro WhatsApp de *${op.name}* ?`)],
       };
     }
     if (op.awaitingField === "phone") {
@@ -1887,7 +2122,7 @@ async function handlePendingOp(
         return {
           step: "com_pending",
           commerceContext: comCtx,
-          messages: [txt("Numéro invalide. Indiquez l'indicatif et les chiffres *(ex : 237699001122)*.")],
+          messages: [txt("Numéro invalide *(ex : 237699001122)*")],
         };
       }
       op.phone = digits;
@@ -1897,7 +2132,7 @@ async function handlePendingOp(
         step: "com_pending",
         commerceContext: comCtx,
         messages: [
-          btns(`Quel rôle attribuer à *${op.name}* ?`, [
+          btns(`Quel rôle pour *${op.name}* ?`, [
             { id: "com_role_seller", label: "🛒 Vendeur" },
             { id: "com_role_manager", label: "🔑 Responsable" },
           ]),
@@ -1906,7 +2141,7 @@ async function handlePendingOp(
     }
     if (op.awaitingField === "role") {
       const role: "seller" | "manager" =
-        action === "com_role_manager" || flat.includes("responsable") || flat.includes("manager")
+        action === "com_role_manager" || flat === "2" || flat.includes("responsable") || flat.includes("manager")
           ? "manager"
           : "seller";
       const res = await inviteEmployee(store.ownerId, {
@@ -1918,16 +2153,14 @@ async function handlePendingOp(
       });
       comCtx.pendingOp = undefined;
       const inviteNotice = res.whatsappInviteSent
-        ? `📩 Une invitation WhatsApp vient d'être envoyée au *${res.member.phone}*.`
-        : `ℹ️ *${res.member.displayName}* n'a pas encore écrit à ce bot (fenêtre WhatsApp 24h) : partagez-lui ce lien pour activer son accès :\n${res.inviteWaLink}`;
+        ? `📩 Invitation WhatsApp envoyée (*${res.member.phone}*).`
+        : `ℹ️ Partagez ce lien :\n${res.inviteWaLink}`;
       return {
         step: "com_home",
         commerceContext: comCtx,
         messages: [
           btns(
-            `✅ *${res.member.displayName}* a été ajouté(e) sur *${res.store.name}* comme *${role === "manager" ? "Responsable" : "Vendeur"}*.\n` +
-              `${inviteNotice}\n` +
-              `Il/elle peut dès maintenant envoyer ses ventes par écrit ou vocal ici !`,
+            `✅ *${res.member.displayName}* ajouté (${role === "manager" ? "Responsable" : "Vendeur"}).\n${inviteNotice}`,
             [{ id: COM_BUTTONS.home, label: "🏪 Menu Commerce" }],
           ),
         ],
@@ -1944,7 +2177,7 @@ async function handlePendingOp(
       return {
         step: "com_pending",
         commerceContext: comCtx,
-        messages: [txt(`Dans quel quartier ou ville se trouve *${op.storeName}* ?`)],
+        messages: [txt("Ville ou quartier ?")],
       };
     }
     if (op.awaitingField === "location") {
@@ -1960,109 +2193,175 @@ async function handlePendingOp(
         step: "com_home",
         commerceContext: comCtx,
         messages: [
-          btns(
-            `✅ Boutique *${created.name}* créée et activée !`,
-            [{ id: COM_BUTTONS.home, label: "🏪 Menu Commerce" }],
-          ),
+          btns(`✅ Boutique *${created.name}* créée !`, [
+            { id: COM_BUTTONS.home, label: "🏪 Menu Commerce" },
+          ]),
+        ],
+      };
+    }
+  }
+
+  // ---- AJOUT COMMERCE ----
+  if (op.kind === "add_business") {
+    if (op.awaitingField === "name") {
+      const name = sanitizeText(text, 100);
+      if (name.length < 2) {
+        return { step: "com_pending", commerceContext: comCtx, messages: [txt("Nom du nouveau commerce ?")] };
+      }
+      op.businessName = name;
+      op.awaitingField = "activity";
+      comCtx.pendingOp = op;
+      return { step: "com_pending", commerceContext: comCtx, messages: [txt("Activité principale ?")] };
+    }
+    if (op.awaitingField === "activity") {
+      op.activityType = sanitizeText(text || "Commerce général", 80);
+      op.awaitingField = "city";
+      comCtx.pendingOp = op;
+      return { step: "com_pending", commerceContext: comCtx, messages: [txt("Ville ou quartier ?")] };
+    }
+    if (op.awaitingField === "city") {
+      const city = sanitizeText(text || "Douala", 80);
+      const created = await createBusinessWithStore(userId, {
+        businessName: op.businessName!,
+        activityType: op.activityType,
+        city,
+      });
+      await switchActiveStore(userId, created.store.id);
+      comCtx.activeBusinessId = created.business.id;
+      comCtx.activeStoreId = created.store.id;
+      comCtx.pendingOp = undefined;
+      return {
+        step: "com_home",
+        commerceContext: comCtx,
+        messages: [
+          btns(`✅ Commerce *${created.business.name}* créé !`, [
+            { id: COM_BUTTONS.home, label: "🏪 Menu Commerce" },
+          ]),
         ],
       };
     }
   }
 
   // ---- LOT MULTI-OPÉRATIONS ----
-  if (op.kind === "batch" && isYes(flat, action)) {
-    const results: string[] = [];
-    for (const item of op.operations) {
-      if (item.kind === "sale") {
-        const p = item.payload as {
-          items: Array<{ productName: string; quantity: number; unit: string; unitPrice?: number }>;
-          payments: Array<{ method: PaymentMethodKind; amount?: number }>;
-          customerName?: string;
-        };
-        const resolvedItems: Array<{
-          productId?: string;
-          productName: string;
-          quantity: number;
-          unit: string;
-          unitPrice: number;
-        }> = [];
-        for (const it of p.items) {
-          const found = await findProductFuzzy(db, store.storeId, it.productName);
-          resolvedItems.push({
-            productId: found?.id,
-            productName: found?.name ?? it.productName,
-            quantity: it.quantity,
-            unit: it.unit,
-            unitPrice: it.unitPrice ?? found?.sellPrice ?? 0,
+  if (op.kind === "batch") {
+    if (isYes(flat, action) || flat === "1") {
+      const results: string[] = [];
+      for (const item of op.operations) {
+        if (item.kind === "sale") {
+          const p = item.payload as {
+            items: Array<{ productName: string; quantity: number; unit: string; unitPrice?: number }>;
+            payments: Array<{ method: PaymentMethodKind; amount?: number }>;
+            customerName?: string;
+          };
+          const resolvedItems: Array<{
+            productId?: string;
+            productName: string;
+            quantity: number;
+            unit: string;
+            unitPrice: number;
+          }> = [];
+          for (const it of p.items) {
+            const found = await findProductFuzzy(db, store.storeId, it.productName);
+            resolvedItems.push({
+              productId: found?.id,
+              productName: found?.name ?? it.productName,
+              quantity: it.quantity,
+              unit: it.unit,
+              unitPrice: it.unitPrice ?? found?.sellPrice ?? 0,
+            });
+          }
+          const total = resolvedItems.reduce((a, b) => a + b.quantity * b.unitPrice, 0);
+          const s = await createSale(userId, {
+            storeId: store.storeId,
+            items: resolvedItems,
+            payments:
+              p.payments.length > 0
+                ? p.payments.map((pay) => ({ method: pay.method, amount: pay.amount ?? total }))
+                : [{ method: "cash", amount: total }],
+            customerName: p.customerName,
+            autoCreateMissingProduct: true,
           });
+          results.push(`✅ Vente ${formatMoney(s.sale.totalAmount, store.currency)}`);
+        } else if (item.kind === "expense") {
+          const p = item.payload as { amount?: number; categoryName?: string; description?: string };
+          const e = await createExpense(userId, {
+            storeId: store.storeId,
+            amount: p.amount ?? 0,
+            categoryName: p.categoryName,
+            description: p.description,
+          });
+          results.push(`✅ Dépense ${e.expense.categoryName} ${formatMoney(e.expense.amount, store.currency)}`);
+        } else if (item.kind === "owner_withdrawal") {
+          const p = item.payload as { amount?: number; reason?: string };
+          const w = await recordOwnerWithdrawal(userId, {
+            storeId: store.storeId,
+            amount: p.amount ?? 0,
+            reason: p.reason,
+          });
+          results.push(`✅ Retrait ${formatMoney(w.amount, store.currency)}`);
+        } else if (item.kind === "debt_payment") {
+          const p = item.payload as { customerName?: string; amount?: number };
+          const d = await recordDebtPayment(userId, {
+            storeId: store.storeId,
+            customerName: p.customerName,
+            amount: p.amount ?? 0,
+          });
+          results.push(`✅ Règlement ${d.customer.name} ${formatMoney(d.paidAmount, store.currency)}`);
         }
-        const total = resolvedItems.reduce((a, b) => a + b.quantity * b.unitPrice, 0);
-        const s = await createSale(userId, {
-          storeId: store.storeId,
-          items: resolvedItems,
-          payments:
-            p.payments.length > 0
-              ? p.payments.map((pay) => ({ method: pay.method, amount: pay.amount ?? total }))
-              : [{ method: "cash", amount: total }],
-          customerName: p.customerName,
-          autoCreateMissingProduct: true,
-        });
-        results.push(`✅ Vente ${formatMoney(s.sale.totalAmount, store.currency)}`);
-      } else if (item.kind === "expense") {
-        const p = item.payload as { amount?: number; categoryName?: string; description?: string };
-        const e = await createExpense(userId, {
-          storeId: store.storeId,
-          amount: p.amount ?? 0,
-          categoryName: p.categoryName,
-          description: p.description,
-        });
-        results.push(`✅ Dépense ${e.expense.categoryName} ${formatMoney(e.expense.amount, store.currency)}`);
-      } else if (item.kind === "owner_withdrawal") {
-        const p = item.payload as { amount?: number; reason?: string };
-        const w = await recordOwnerWithdrawal(userId, {
-          storeId: store.storeId,
-          amount: p.amount ?? 0,
-          reason: p.reason,
-        });
-        results.push(`✅ Retrait ${formatMoney(w.amount, store.currency)}`);
-      } else if (item.kind === "debt_payment") {
-        const p = item.payload as { customerName?: string; amount?: number };
-        const d = await recordDebtPayment(userId, {
-          storeId: store.storeId,
-          customerName: p.customerName,
-          amount: p.amount ?? 0,
-        });
-        results.push(`✅ Règlement ${d.customer.name} ${formatMoney(d.paidAmount, store.currency)}`);
       }
+      comCtx.pendingOp = undefined;
+      return {
+        step: "com_home",
+        commerceContext: comCtx,
+        messages: [
+          btns(`🎉 *Opérations enregistrées :*\n${results.join("\n")}`, [
+            { id: COM_BUTTONS.home, label: "🏪 Menu Commerce" },
+          ]),
+        ],
+      };
     }
-    comCtx.pendingOp = undefined;
     return {
-      step: "com_home",
+      step: "com_pending",
       commerceContext: comCtx,
       messages: [
-        btns(`🎉 *Opérations enregistrées :*\n${results.join("\n")}`, [
-          { id: COM_BUTTONS.home, label: "🏪 Menu Commerce" },
-        ]),
+        btns(
+          `📋 *${op.operations.length} opérations :*\n${op.operations.map((o) => o.summary).join("\n")}\n\nValider ?`,
+          [
+            { id: COM_BUTTONS.confirm, label: "✅ Tout valider" },
+            { id: COM_BUTTONS.cancel, label: "❌ Annuler" },
+          ],
+        ),
       ],
     };
   }
 
   // ---- ANNULATION DERNIÈRE VENTE ----
-  if (op.kind === "cancel_sale" && isYes(flat, action)) {
-    const cancelled = await cancelOrRefundSale(userId, {
-      saleId: op.saleId!,
-      mode: "cancelled",
-      reason: op.reason || "Annulée par le gérant via WhatsApp",
-    });
-    comCtx.pendingOp = undefined;
+  if (op.kind === "cancel_sale") {
+    if (isYes(flat, action) || flat === "1") {
+      const cancelled = await cancelOrRefundSale(userId, {
+        saleId: op.saleId!,
+        mode: "cancelled",
+        reason: op.reason || "Annulée par le gérant via WhatsApp",
+      });
+      comCtx.pendingOp = undefined;
+      return {
+        step: "com_home",
+        commerceContext: comCtx,
+        messages: [
+          btns(`✅ Vente *${cancelled.receiptNumber}* annulée.`, [
+            { id: COM_BUTTONS.home, label: "🏪 Menu Commerce" },
+          ]),
+        ],
+      };
+    }
     return {
-      step: "com_home",
+      step: "com_pending",
       commerceContext: comCtx,
       messages: [
-        btns(
-          `✅ Vente *${cancelled.receiptNumber}* annulée avec succès.\nStock, caisse et écritures comptables ont été contre-passés proprement.`,
-          [{ id: COM_BUTTONS.home, label: "🏪 Menu Commerce" }],
-        ),
+        btns(`⚠️ Annuler la vente *${op.receiptNumber ?? ""}* ?`, [
+          { id: COM_BUTTONS.confirm, label: "✅ Annuler vente" },
+          { id: COM_BUTTONS.cancel, label: "❌ Garder" },
+        ]),
       ],
     };
   }
@@ -2103,7 +2402,7 @@ async function executeParsedIntent(
             step: "com_home",
             commerceContext: comCtx,
             messages: [
-              txt(`📍 Vous travaillez maintenant sur *${match.storeName}* (${match.businessName}).`),
+              txt(`📍 Actif : *${match.storeName}* (${match.businessName}).`),
               ...formatCommerceMenu(refreshed),
             ],
           };
@@ -2114,13 +2413,15 @@ async function executeParsedIntent(
           step: "com_home",
           commerceContext: comCtx,
           messages: [
-            btns(
-              `Vous avez actuellement 1 point de vente : *${store.storeName}*.`,
-              [
-                ...(store.role === "owner" ? [{ id: COM_BUTTONS.addStore, label: "➕ Ajouter boutique" }] : []),
-                { id: COM_BUTTONS.home, label: "🏪 Menu Commerce" },
-              ],
-            ),
+            btns(`1 boutique : *${store.storeName}*.`, [
+              ...(store.role === "owner"
+                ? [
+                    { id: COM_BUTTONS.addStore, label: "➕ Ajouter boutique" },
+                    { id: COM_BUTTONS.addBusiness, label: "🏢 Nouveau commerce" },
+                  ]
+                : []),
+              { id: COM_BUTTONS.home, label: "🏪 Menu Commerce" },
+            ]),
           ],
         };
       }
@@ -2129,7 +2430,7 @@ async function executeParsedIntent(
         commerceContext: comCtx,
         messages: [
           listMsg(
-            "Choisissez le point de vente actif :",
+            "Choisir une boutique :",
             "Mes boutiques",
             ctx.accessibleStores.map((s) => ({
               id: `com_pick_store_${s.storeId}`,
@@ -2178,7 +2479,7 @@ async function executeParsedIntent(
 
     case "create_purchase": {
       if (!store.permissions.canManagePurchases) {
-        throw new CommerceError(403, "FORBIDDEN", "L'enregistrement des achats est réservé au gérant.");
+        throw new CommerceError(403, "FORBIDDEN", "Accès réservé au responsable ou propriétaire.");
       }
       const first = parsed.items[0];
       if (!first || first.unitCost === undefined) {
@@ -2196,7 +2497,7 @@ async function executeParsedIntent(
         return {
           step: "com_pending",
           commerceContext: comCtx,
-          messages: [txt(`À quel *prix d'achat* unitaire avez-vous acheté *${first?.productName ?? "ce produit"}* ?`)],
+          messages: [txt(`Coût unitaire : *${first?.productName ?? "ce produit"}* ?`)],
         };
       }
       comCtx.pendingOp = {
@@ -2219,7 +2520,7 @@ async function executeParsedIntent(
           commerceContext: comCtx,
           messages: [
             btns(
-              `🚚 *Récapitulatif d'achat (${store.storeName})*\n• ${first.quantity} ${first.unit} × *${first.productName}* à ${formatMoney(first.unitCost, store.currency)}\n💰 Total : *${formatMoney(total, store.currency)}*\n\nConfirmer ?`,
+              `🚚 *Achat (${store.storeName})*\n• ${first.quantity} ${first.unit} × *${first.productName}* à ${formatMoney(first.unitCost, store.currency)}\n💰 Total : *${formatMoney(total, store.currency)}*\n\nConfirmer ?`,
               [
                 { id: COM_BUTTONS.confirm, label: "✅ Confirmer" },
                 { id: COM_BUTTONS.cancel, label: "❌ Annuler" },
@@ -2232,7 +2533,7 @@ async function executeParsedIntent(
         step: "com_pending",
         commerceContext: comCtx,
         messages: [
-          btns("Comment avez-vous réglé cet achat ?", [
+          btns("Comment payé cet achat ?", [
             { id: COM_BUTTONS.payCash, label: "💵 Espèces" },
             { id: COM_BUTTONS.payMomo, label: "📱 Mobile Money" },
             { id: COM_BUTTONS.payCredit, label: "📝 À crédit" },
@@ -2243,7 +2544,7 @@ async function executeParsedIntent(
 
     case "create_expense": {
       if (!store.permissions.canManageExpenses) {
-        throw new CommerceError(403, "FORBIDDEN", "L'enregistrement des dépenses est réservé au gérant.");
+        throw new CommerceError(403, "FORBIDDEN", "Accès réservé au responsable ou propriétaire.");
       }
       const pending: Extract<PendingCommerceOp, { kind: "expense" }> = {
         kind: "expense",
@@ -2252,7 +2553,12 @@ async function executeParsedIntent(
         categoryName: parsed.categoryName,
         description: parsed.description,
         paymentMethod: parsed.paymentMethod ?? "cash",
-        awaitingField: parsed.amount === undefined ? "amount" : "confirm",
+        awaitingField:
+          parsed.amount === undefined
+            ? "amount"
+            : !parsed.categoryName
+              ? "category"
+              : "confirm",
         idempotencyKey: randomUUID(),
       };
       comCtx.pendingOp = pending;
@@ -2260,7 +2566,14 @@ async function executeParsedIntent(
         return {
           step: "com_pending",
           commerceContext: comCtx,
-          messages: [txt("Combien d'argent avez-vous dépensé ? *(ex : 3 000)*")],
+          messages: [txt("Montant de la dépense ?")],
+        };
+      }
+      if (pending.awaitingField === "category") {
+        return {
+          step: "com_pending",
+          commerceContext: comCtx,
+          messages: [txt("Quel motif ? *(Transport, Loyer)*")],
         };
       }
       return {
@@ -2268,7 +2581,7 @@ async function executeParsedIntent(
         commerceContext: comCtx,
         messages: [
           btns(
-            `🧾 *Dépense (${store.storeName})*\n• Catégorie : *${pending.categoryName ?? "Divers"}*\n• Montant : *${formatMoney(pending.amount ?? 0, store.currency)}*\n• Mode : ${friendlyMethodLabel(pending.paymentMethod ?? "cash")}\n\nConfirmer ?`,
+            `🧾 *Dépense (${store.storeName})*\n• ${pending.categoryName ?? "Divers"} : *${formatMoney(pending.amount ?? 0, store.currency)}*\n• ${friendlyMethodLabel(pending.paymentMethod ?? "cash")}\n\nConfirmer ?`,
             [
               { id: COM_BUTTONS.confirm, label: "✅ Confirmer" },
               { id: COM_BUTTONS.cancel, label: "❌ Annuler" },
@@ -2280,11 +2593,7 @@ async function executeParsedIntent(
 
     case "owner_withdrawal": {
       if (!store.permissions.canWithdrawCash) {
-        throw new CommerceError(
-          403,
-          "FORBIDDEN",
-          "Seul le propriétaire peut enregistrer un retrait personnel.",
-        );
+        throw new CommerceError(403, "FORBIDDEN", "Réservé au propriétaire.");
       }
       const pending: Extract<PendingCommerceOp, { kind: "owner_withdrawal" }> = {
         kind: "owner_withdrawal",
@@ -2300,7 +2609,7 @@ async function executeParsedIntent(
         return {
           step: "com_pending",
           commerceContext: comCtx,
-          messages: [txt("Quel montant souhaitez-vous retirer de la caisse ?")],
+          messages: [txt("Montant du retrait personnel ?")],
         };
       }
       return {
@@ -2308,7 +2617,7 @@ async function executeParsedIntent(
         commerceContext: comCtx,
         messages: [
           btns(
-            `💼 *Retrait personnel (${store.storeName})*\n• Montant : *${formatMoney(pending.amount ?? 0, store.currency)}*\n\nConfirmer ?`,
+            `💼 *Retrait (${store.storeName})*\n• Montant : *${formatMoney(pending.amount ?? 0, store.currency)}*\n\nConfirmer ?`,
             [
               { id: COM_BUTTONS.confirm, label: "✅ Confirmer" },
               { id: COM_BUTTONS.cancel, label: "❌ Annuler" },
@@ -2336,14 +2645,14 @@ async function executeParsedIntent(
         return {
           step: "com_pending",
           commerceContext: comCtx,
-          messages: [txt("Quel client vous a payé ?")],
+          messages: [txt("Quel client a payé ?")],
         };
       }
       if (pending.awaitingField === "amount") {
         return {
           step: "com_pending",
           commerceContext: comCtx,
-          messages: [txt(`Combien *${pending.customerName}* vous a-t-il payé ?`)],
+          messages: [txt(`Montant payé par *${pending.customerName}* ?`)],
         };
       }
       return {
@@ -2351,7 +2660,7 @@ async function executeParsedIntent(
         commerceContext: comCtx,
         messages: [
           btns(
-            `💵 *Encaissement dette client*\n• Client : *${pending.customerName}*\n• Montant : *${formatMoney(pending.amount ?? 0, store.currency)}*\n\nConfirmer ?`,
+            `💵 *Paiement dette*\n• Client : *${pending.customerName}*\n• Montant : *${formatMoney(pending.amount ?? 0, store.currency)}*\n\nConfirmer ?`,
             [
               { id: COM_BUTTONS.confirm, label: "✅ Confirmer" },
               { id: COM_BUTTONS.cancel, label: "❌ Annuler" },
@@ -2528,7 +2837,13 @@ async function executeParsedIntent(
           "Le solde global des caisses est réservé au responsable ou au propriétaire.",
         );
       }
-      const summary = await getCashSummary(userId, store.storeId);
+      const [summary, openSession] = await Promise.all([
+        getCashSummary(userId, store.storeId),
+        db.comCashSession.findFirst({
+          where: { storeId: store.storeId, status: "open" },
+          select: { id: true },
+        }),
+      ]);
       const regLines = summary.registers.map(
         (r) =>
           `• *${r.name}* : ${r.currentBalance !== null ? formatMoney(r.currentBalance, r.currency) : "Non renseigné"}`,
@@ -2538,12 +2853,18 @@ async function executeParsedIntent(
         commerceContext: comCtx,
         messages: [
           btns(
-            `💵 *Caisses — ${summary.storeName}*\n\n${regLines.join("\n")}\n\n💰 *Total disponible :* ${formatMoney(summary.totalBalance, summary.currency)}`,
-            [
-              { id: COM_BUTTONS.closeCash, label: "🔒 Fermer caisse" },
-              { id: COM_BUTTONS.withdrawal, label: "💼 Retrait perso" },
-              { id: COM_BUTTONS.home, label: "🏪 Menu Commerce" },
-            ],
+            `💵 *Caisses — ${summary.storeName}*\n\n${regLines.join("\n")}\n\n💰 *Total :* ${formatMoney(summary.totalBalance, summary.currency)}`,
+            openSession
+              ? [
+                  { id: COM_BUTTONS.closeCash, label: "🔒 Fermer caisse" },
+                  { id: COM_BUTTONS.withdrawal, label: "💼 Retrait perso" },
+                  { id: COM_BUTTONS.home, label: "🏪 Menu Commerce" },
+                ]
+              : [
+                  { id: COM_BUTTONS.openCash, label: "🔓 Ouvrir caisse" },
+                  { id: COM_BUTTONS.closeCash, label: "🔒 Fermer caisse" },
+                  { id: COM_BUTTONS.home, label: "🏪 Menu Commerce" },
+                ],
           ),
         ],
       };
@@ -3036,35 +3357,236 @@ async function executeParsedIntent(
   }
 }
 
+function parseGuidedEntryInput(
+  guided: "sale" | "purchase" | "expense",
+  text: string,
+): ParsedCommerceIntent | null {
+  const clean = text.trim();
+  if (!clean) return null;
+
+  if (guided === "expense") {
+    const mAmtFirst = clean.match(/^(\d[\d\s.,]*(?:mille|k)?)\s+(.+)$/i);
+    if (mAmtFirst) {
+      const amt = parseFrenchNumber(mAmtFirst[1]);
+      if (amt !== null && amt > 0) {
+        const desc = sanitizeText(mAmtFirst[2], 80);
+        return {
+          intent: "create_expense",
+          amount: amt,
+          categoryName: desc || undefined,
+          description: desc || undefined,
+          confidence: 0.9,
+          source: "deterministic",
+        };
+      }
+    }
+    const mAmtLast = clean.match(/^(.+?)\s+(\d[\d\s.,]*(?:mille|k)?)$/i);
+    if (mAmtLast) {
+      const amt = parseFrenchNumber(mAmtLast[2]);
+      if (amt !== null && amt > 0) {
+        const desc = sanitizeText(mAmtLast[1], 80);
+        return {
+          intent: "create_expense",
+          amount: amt,
+          categoryName: desc || undefined,
+          description: desc || undefined,
+          confidence: 0.9,
+          source: "deterministic",
+        };
+      }
+    }
+    const onlyAmt = parseFrenchNumber(clean);
+    if (onlyAmt !== null && onlyAmt > 0) {
+      return {
+        intent: "create_expense",
+        amount: onlyAmt,
+        confidence: 0.9,
+        source: "deterministic",
+      };
+    }
+    return {
+      intent: "create_expense",
+      categoryName: sanitizeText(clean, 60),
+      description: sanitizeText(clean, 80),
+      confidence: 0.8,
+      source: "deterministic",
+    };
+  }
+
+  // Sale or purchase: « 2 Savon Luxe 750 » | « 2 Savon Luxe » | « Savon Luxe »
+  const mFull = clean.match(/^(\d+(?:[.,]\d+)?)\s+(.+?)\s+(\d[\d\s.,]*(?:mille|k)?)$/i);
+  if (mFull) {
+    const qty = parseFrenchNumber(mFull[1]) ?? 1;
+    const productName = sanitizeText(mFull[2], 80);
+    const price = parseFrenchNumber(mFull[3]) ?? undefined;
+    if (productName) {
+      if (guided === "sale") {
+        return {
+          intent: "create_sale",
+          items: [{ productName, quantity: qty, unit: "pièce", unitPrice: price }],
+          payments: [],
+          confidence: 0.9,
+          source: "deterministic",
+        };
+      }
+      return {
+        intent: "create_purchase",
+        items: [{ productName, quantity: qty, unit: "pièce", unitCost: price }],
+        confidence: 0.9,
+        source: "deterministic",
+      };
+    }
+  }
+  const mQty = clean.match(/^(\d+(?:[.,]\d+)?)\s+(.+)$/i);
+  if (mQty) {
+    const qty = parseFrenchNumber(mQty[1]) ?? 1;
+    const productName = sanitizeText(mQty[2], 80);
+    if (productName) {
+      if (guided === "sale") {
+        return {
+          intent: "create_sale",
+          items: [{ productName, quantity: qty, unit: "pièce" }],
+          payments: [],
+          confidence: 0.9,
+          source: "deterministic",
+        };
+      }
+      return {
+        intent: "create_purchase",
+        items: [{ productName, quantity: qty, unit: "pièce" }],
+        confidence: 0.9,
+        source: "deterministic",
+      };
+    }
+  }
+  const prodName = sanitizeText(clean, 80);
+  if (prodName.length >= 2) {
+    if (guided === "sale") {
+      return {
+        intent: "create_sale",
+        items: [{ productName: prodName, quantity: 1, unit: "pièce" }],
+        payments: [],
+        confidence: 0.8,
+        source: "deterministic",
+      };
+    }
+    return {
+      intent: "create_purchase",
+      items: [{ productName: prodName, quantity: 1, unit: "pièce" }],
+      confidence: 0.8,
+      source: "deterministic",
+    };
+  }
+  return null;
+}
+
 function resolveCommerceActionByText(
   text: string,
   step: string,
   isSeller: boolean,
+  pendingOp?: PendingCommerceOp,
 ): string | undefined {
   const bare = keyNormCom(text);
   if (!bare) return undefined;
 
-  if (step === "com_home") {
-    const numMap = isSeller
-      ? {
-          "1": COM_BUTTONS.sale,
-          "2": COM_BUTTONS.stock,
-          "3": COM_BUTTONS.debts,
-          "4": COM_BUTTONS.switchStore,
-        }
-      : {
-          "1": COM_BUTTONS.sale,
-          "2": COM_BUTTONS.stock,
-          "3": COM_BUTTONS.purchases,
-          "4": COM_BUTTONS.cash,
-          "5": COM_BUTTONS.expenses,
-          "6": COM_BUTTONS.debts,
-          "7": COM_BUTTONS.reports,
-          "8": COM_BUTTONS.team,
-          "9": COM_BUTTONS.stores,
-          "10": COM_BUTTONS.sub,
-        };
-    if (bare in numMap) return numMap[bare as keyof typeof numMap];
+  if (!pendingOp) {
+    if (step === "com_home") {
+      const numMap = isSeller
+        ? {
+            "1": COM_BUTTONS.sale,
+            "2": COM_BUTTONS.stock,
+            "3": COM_BUTTONS.debts,
+            "4": COM_BUTTONS.switchStore,
+          }
+        : {
+            "1": COM_BUTTONS.sale,
+            "2": COM_BUTTONS.stock,
+            "3": COM_BUTTONS.purchases,
+            "4": COM_BUTTONS.cash,
+            "5": COM_BUTTONS.expenses,
+            "6": COM_BUTTONS.debts,
+            "7": COM_BUTTONS.reports,
+            "8": COM_BUTTONS.team,
+            "9": COM_BUTTONS.stores,
+            "10": COM_BUTTONS.sub,
+          };
+      if (bare in numMap) return numMap[bare as keyof typeof numMap];
+    }
+    if (step === "com_reports_menu") {
+      const repMap: Record<string, string> = {
+        "1": COM_BUTTONS.reportToday,
+        "2": COM_BUTTONS.reportWeek,
+        "3": COM_BUTTONS.reportMonth,
+        "4": COM_BUTTONS.reportConsolidated,
+        "5": COM_BUTTONS.reportInsights,
+        "6": COM_BUTTONS.reportAccounting,
+        "7": COM_BUTTONS.exportPdf,
+        "8": COM_BUTTONS.exportExcel,
+      };
+      if (bare in repMap) return repMap[bare];
+    }
+    if (step === "com_sub_provider") {
+      const provMap: Record<string, string> = {
+        "1": COM_BUTTONS.subMyCoolPay,
+        "2": COM_BUTTONS.subPayPal,
+        "3": COM_BUTTONS.home,
+      };
+      if (bare in provMap) return provMap[bare];
+    }
+  }
+
+  const pendingLabelMap: Record<string, string> = {
+    confirmer: COM_BUTTONS.confirm,
+    "tout valider": COM_BUTTONS.confirm,
+    importer: COM_BUTTONS.confirm,
+    "annuler vente": COM_BUTTONS.confirm,
+    oui: COM_BUTTONS.yes,
+    modifier: COM_BUTTONS.edit,
+    annuler: COM_BUTTONS.cancel,
+    garder: COM_BUTTONS.cancel,
+    recommencer: COM_BUTTONS.cancel,
+    non: COM_BUTTONS.no,
+    "non continuer": COM_BUTTONS.no,
+    passer: COM_BUTTONS.skip,
+    especes: COM_BUTTONS.payCash,
+    "a credit": COM_BUTTONS.payCredit,
+    vendeur: "com_role_seller",
+    responsable: "com_role_manager",
+    quantite: COM_BUTTONS.editQty,
+    prix: COM_BUTTONS.editPrice,
+    "prix unitaire": COM_BUTTONS.editPrice,
+    client: COM_BUTTONS.editClient,
+    "nom du client": COM_BUTTONS.editClient,
+    comptage: COM_BUTTONS.reasonInv,
+    "casse perte": COM_BUTTONS.reasonBreak,
+  };
+
+  if (pendingOp) {
+    if (
+      pendingOp.kind === "adjust_stock" &&
+      pendingOp.awaitingField === "reason" &&
+      bare === "inventaire"
+    ) {
+      return COM_BUTTONS.reasonInv;
+    }
+    if (bare === "mobile money") return COM_BUTTONS.payMomo;
+    if (bare in pendingLabelMap) return pendingLabelMap[bare];
+
+    const navLabelMap: Record<string, string> = {
+      "menu commerce": COM_BUTTONS.home,
+      retour: COM_BUTTONS.home,
+      "nouvelle vente": COM_BUTTONS.sale,
+      "autre vente": COM_BUTTONS.sale,
+      "voir stock": COM_BUTTONS.stock,
+      "payer fourn": COM_BUTTONS.supplierPay,
+      "payer fournisseur": COM_BUTTONS.supplierPay,
+      "retrait perso": COM_BUTTONS.withdrawal,
+    };
+    return navLabelMap[bare];
+  }
+
+  if (bare === "mobile money") {
+    return step === "com_sub_provider" ? COM_BUTTONS.subMyCoolPay : COM_BUTTONS.payMomo;
   }
 
   const labelMap: Record<string, string> = {
@@ -3075,15 +3597,25 @@ function resolveCommerceActionByText(
     "enregistrer une vente": COM_BUTTONS.sale,
     "enregistrer une ven": COM_BUTTONS.sale,
     "stock produits": COM_BUTTONS.stock,
+    "voir stock": COM_BUTTONS.stock,
     "gerer le stock": COM_BUTTONS.stock,
     "voir les produits": COM_BUTTONS.stock,
     "voir les produit": COM_BUTTONS.stock,
+    "ajouter produit": COM_BUTTONS.addProduct,
+    "autre produit": COM_BUTTONS.addProduct,
+    inventaire: COM_BUTTONS.adjustStock,
+    transfert: COM_BUTTONS.transferStock,
+    "alertes stock": COM_BUTTONS.lowStock,
     achats: COM_BUTTONS.purchases,
     "achats fournisseurs": COM_BUTTONS.purchases,
     "achats fournisseur": COM_BUTTONS.purchases,
+    "payer fourn": COM_BUTTONS.supplierPay,
+    "payer fournisseur": COM_BUTTONS.supplierPay,
     caisse: COM_BUTTONS.cash,
     "caisse tresorerie": COM_BUTTONS.cash,
     "caisse tresoreri": COM_BUTTONS.cash,
+    "fermer caisse": COM_BUTTONS.closeCash,
+    "ouvrir caisse": COM_BUTTONS.openCash,
     depenses: COM_BUTTONS.expenses,
     "depenses retraits": COM_BUTTONS.expenses,
     "depenses retrait": COM_BUTTONS.expenses,
@@ -3093,14 +3625,23 @@ function resolveCommerceActionByText(
     "encaisser dette": COM_BUTTONS.debtPay,
     "encaisser une dette": COM_BUTTONS.debtPay,
     "encaisser une dett": COM_BUTTONS.debtPay,
+    "enregistrer paiement": COM_BUTTONS.debtPay,
+    "liste dettes": COM_BUTTONS.debtList,
+    "annuler derniere vente": COM_BUTTONS.undoLastSale,
     "mes bilans": COM_BUTTONS.reports,
     "mes performances": COM_BUTTONS.reports,
     "mes performance": COM_BUTTONS.reports,
     "equipe vendeurs": COM_BUTTONS.team,
     "vendeurs equipe": COM_BUTTONS.team,
     "vendeurs equip": COM_BUTTONS.team,
+    "ajouter vendeur": COM_BUTTONS.addEmployee,
+    performances: COM_BUTTONS.empPerf,
     "mes boutiques": COM_BUTTONS.stores,
     "changer boutique": COM_BUTTONS.switchStore,
+    "ajouter boutique": COM_BUTTONS.addStore,
+    "nouveau commerce": COM_BUTTONS.addBusiness,
+    parametres: COM_BUTTONS.settings,
+    "validation rapide": COM_BUTTONS.toggleFastMode,
     "mon abonnement": COM_BUTTONS.sub,
     "aujourd hui": COM_BUTTONS.reportToday,
     aujourdhui: COM_BUTTONS.reportToday,
@@ -3125,16 +3666,17 @@ function resolveCommerceActionByText(
     "telecharger bilan pdf": COM_BUTTONS.exportPdf,
     "telecharger bilan": COM_BUTTONS.exportPdf,
     "export excel": COM_BUTTONS.exportExcel,
+    "fichier excel": COM_BUTTONS.exportExcel,
     "telecharger excel": COM_BUTTONS.exportExcel,
     "telecharger exce": COM_BUTTONS.exportExcel,
     "recu pdf": COM_BUTTONS.receiptLast,
-    "mobile money": COM_BUTTONS.subMyCoolPay,
     paypal: COM_BUTTONS.subPayPal,
     "un par un": COM_BUTTONS.catChat,
     "liste photo": COM_BUTTONS.catImport,
   };
 
-  return labelMap[bare];
+  if (bare in labelMap) return labelMap[bare];
+  return pendingLabelMap[bare];
 }
 
 export async function handleCommerceMessage(
@@ -3157,38 +3699,67 @@ export async function handleCommerceMessage(
       return {
         step: "com_onb_owner_name",
         commerceContext: { onboarding: {} },
-        messages: [
-          txt(
-            "👋 Bienvenue dans votre espace *Gestion Commerciale* !\n\n" +
-              "Nous allons configurer votre boutique en 2 minutes, sans aucune connaissance comptable requise.\n\n" +
-              "Pour commencer, quel est *votre prénom et nom* ?",
-          ),
-        ],
+        messages: [txt("👋 Votre *prénom et nom* ?")],
       };
     }
 
     const store = ctx.activeStore;
     comCtx.activeBusinessId = store.businessId;
     comCtx.activeStoreId = store.storeId;
-    if (!action && !comCtx.pendingOp) {
-      action = resolveCommerceActionByText(input.text, input.step, store.role === "seller");
+    if (!action) {
+      action = resolveCommerceActionByText(
+        input.text,
+        input.step,
+        store.role === "seller",
+        comCtx.pendingOp,
+      );
     }
 
     // 3. Commande « menu commerce » remet à zéro une opération en attente
     if (action === COM_BUTTONS.home || action === COM_BUTTONS.menuCommerce || flat === "menu commerce" || flat === "retour") {
       comCtx.pendingOp = undefined;
+      comCtx.guidedEntry = undefined;
       return { step: "com_home", commerceContext: comCtx, messages: formatCommerceMenu(ctx) };
+    }
+
+    // 3b. Sélection numérotée / texte dans les sous-menus boutiques & forfaits
+    if (input.step === "com_switch_store" && !action && input.text.trim() !== "") {
+      const idx = /^\d{1,2}$/.test(flat.trim()) ? Number.parseInt(flat.trim(), 10) - 1 : -1;
+      const matched =
+        idx >= 0 && idx < ctx.accessibleStores.length
+          ? ctx.accessibleStores[idx]
+          : ctx.accessibleStores.find((s) => deaccentLower(s.storeName).includes(flat) && flat.length >= 2);
+      if (matched) {
+        action = `com_pick_store_${matched.storeId}`;
+      }
+    }
+    if (input.step === "com_sub_pick" && !action && input.text.trim() !== "") {
+      const plans = await listActivePlans();
+      const paidPlans = plans.filter((p) => !p.isTrial);
+      const idx = /^\d{1,2}$/.test(flat.trim()) ? Number.parseInt(flat.trim(), 10) - 1 : -1;
+      const matched =
+        idx >= 0 && idx < paidPlans.length
+          ? paidPlans[idx]
+          : paidPlans.find(
+              (p) =>
+                deaccentLower(p.code) === flat.trim() ||
+                (flat.length >= 3 && deaccentLower(p.name).includes(flat)),
+            );
+      if (matched) {
+        action = `com_sub_plan_${matched.code}`;
+      }
     }
 
     // 4. Choix de boutique
     if (action?.startsWith("com_pick_store_")) {
+      comCtx.guidedEntry = undefined;
       const targetId = action.replace("com_pick_store_", "");
       const target = ctx.accessibleStores.find((s) => s.storeId === targetId);
       if (!target) {
         return {
           step: "com_home",
           commerceContext: comCtx,
-          messages: [txt("Accès refusé à ce point de vente."), ...formatCommerceMenu(ctx)],
+          messages: [txt("Accès refusé à cette boutique."), ...formatCommerceMenu(ctx)],
         };
       }
       await switchActiveStore(input.userId, target.storeId);
@@ -3199,7 +3770,7 @@ export async function handleCommerceMessage(
         step: "com_home",
         commerceContext: comCtx,
         messages: [
-          txt(`📍 Point de vente actif : *${target.storeName}* (${target.businessName}).`),
+          txt(`📍 Actif : *${target.storeName}* (${target.businessName}).`),
           ...formatCommerceMenu(refreshed),
         ],
       };
@@ -3207,12 +3778,13 @@ export async function handleCommerceMessage(
 
     // 5. Choix d'abonnement / paiement (My-CoolPay ou PayPal)
     if (action?.startsWith("com_sub_plan_")) {
+      comCtx.guidedEntry = undefined;
       const planCode = action.replace("com_sub_plan_", "");
       return {
         step: "com_sub_provider",
         commerceContext: { ...comCtx, lastMenuSection: planCode },
         messages: [
-          btns(`Vous avez choisi le forfait *${planCode}*. Comment souhaitez-vous payer ?`, [
+          btns(`Forfait *${planCode}* — quel paiement ?`, [
             { id: COM_BUTTONS.subMyCoolPay, label: "📱 Mobile Money" },
             { id: COM_BUTTONS.subPayPal, label: "🌍 PayPal" },
             { id: COM_BUTTONS.home, label: "🏪 Retour" },
@@ -3222,6 +3794,7 @@ export async function handleCommerceMessage(
     }
 
     if (action === COM_BUTTONS.subMyCoolPay || action === COM_BUTTONS.subPayPal) {
+      comCtx.guidedEntry = undefined;
       const planCode = comCtx.lastMenuSection || "starter";
       const provider = action === COM_BUTTONS.subPayPal ? "paypal" : "mycoolpay";
       const payment = await createSubscriptionCheckout({
@@ -3236,10 +3809,10 @@ export async function handleCommerceMessage(
           {
             kind: "payment",
             paymentUrl: payment.checkoutUrl,
-            paymentLabel: `Payer ${formatMoney(payment.amount, payment.currency)} (${provider === "paypal" ? "PayPal" : "My-CoolPay"})`,
+            paymentLabel: `Payer ${formatMoney(payment.amount, payment.currency)}`,
             paymentAmount: payment.amount,
             paymentCurrency: payment.currency,
-            text: `💳 *Paiement abonnement (${planCode})*\nMontant : *${formatMoney(payment.amount, payment.currency)}*\nVotre abonnement s'activera automatiquement dès confirmation du paiement.`,
+            text: `💳 *Forfait ${planCode}* — *${formatMoney(payment.amount, payment.currency)}*`,
           },
         ],
       };
@@ -3260,26 +3833,37 @@ export async function handleCommerceMessage(
       COM_BUTTONS.catChat,
       COM_BUTTONS.catImport,
       COM_BUTTONS.catVoice,
+      COM_BUTTONS.editQty,
+      COM_BUTTONS.editPrice,
+      COM_BUTTONS.editClient,
+      COM_BUTTONS.reasonInv,
+      COM_BUTTONS.reasonBreak,
       "com_role_seller",
       "com_role_manager",
     ]);
     if (input.step === "com_pending" && comCtx.pendingOp) {
       if (!action || PENDING_ACTION_IDS.has(action)) {
-        return await handlePendingOp(input, ctx, store, comCtx);
+        return await handlePendingOp({ ...input, action }, ctx, store, comCtx);
       }
       // L'utilisateur a cliqué un autre bouton de menu -> on bascule proprement
       comCtx.pendingOp = undefined;
     }
 
+    if (action) {
+      comCtx.guidedEntry = undefined;
+    }
+
     // 7. Actions des boutons et listes du menu commercial
     if (action === COM_BUTTONS.sale) {
+      comCtx.guidedEntry = "sale";
       return {
         step: "com_home",
         commerceContext: comCtx,
         messages: [
-          txt(
-            `💰 *Nouvelle vente (${store.storeName})*\n\nÉcrivez ou envoyez un vocal 🎙️ librement :\n• _« J'ai vendu 3 sacs de riz à 18 000 »_\n• _« 4 savons à 750 et 2 huiles à 1 500 »_\n• _« 2 cartons à 12 mille, payé 10 mille, reste 14 mille »_`,
-          ),
+          btns("💰 *Nouvelle vente* : produit, quantité ?", [
+            { id: COM_BUTTONS.stock, label: "📦 Voir stock" },
+            { id: COM_BUTTONS.home, label: "🏪 Menu Commerce" },
+          ]),
         ],
       };
     }
@@ -3294,12 +3878,22 @@ export async function handleCommerceMessage(
       );
     }
 
+    if (action === COM_BUTTONS.lowStock) {
+      return executeParsedIntent(
+        { intent: "query_low_stock", confidence: 1, source: "deterministic" },
+        input,
+        ctx,
+        store,
+        comCtx,
+      );
+    }
+
     if (action === COM_BUTTONS.addProduct) {
       comCtx.pendingOp = { kind: "add_product", storeId: store.storeId, awaitingField: "name" };
       return {
         step: "com_pending",
         commerceContext: comCtx,
-        messages: [txt("Quel est le *nom du nouveau produit* ?")],
+        messages: [txt("Nom du nouveau produit ?")],
       };
     }
 
@@ -3308,19 +3902,89 @@ export async function handleCommerceMessage(
       return {
         step: "com_pending",
         commerceContext: comCtx,
-        messages: [txt("Quel produit souhaitez-vous inventorier ou ajuster ?")],
+        messages: [txt("Quel produit ajuster ?")],
+      };
+    }
+
+    if (action === COM_BUTTONS.transferStock) {
+      if (!store.permissions.canTransferStock) {
+        throw new CommerceError(403, "FORBIDDEN", "Transfert réservé au responsable ou propriétaire.");
+      }
+      const others = ctx.accessibleStores.filter((s) => s.storeId !== store.storeId);
+      if (others.length === 0) {
+        return {
+          step: "com_home",
+          commerceContext: comCtx,
+          messages: [
+            btns("Ajoutez une 2e boutique pour transférer.", [
+              ...(store.role === "owner" ? [{ id: COM_BUTTONS.addStore, label: "➕ Ajouter boutique" }] : []),
+              { id: COM_BUTTONS.home, label: "🏪 Menu Commerce" },
+            ]),
+          ],
+        };
+      }
+      if (others.length === 1) {
+        comCtx.pendingOp = {
+          kind: "transfer",
+          fromStoreId: store.storeId,
+          toStoreId: others[0].storeId,
+          awaitingField: "product",
+        };
+        return {
+          step: "com_pending",
+          commerceContext: comCtx,
+          messages: [txt(`Quel produit transférer vers *${others[0].storeName}* ?`)],
+        };
+      }
+      comCtx.pendingOp = {
+        kind: "transfer",
+        fromStoreId: store.storeId,
+        awaitingField: "to_store",
+      };
+      return {
+        step: "com_pending",
+        commerceContext: comCtx,
+        messages: [
+          listMsg(
+            "Vers quelle boutique transférer ?",
+            "Destination",
+            others.map((s) => ({
+              id: `com_pick_store_${s.storeId}`,
+              label: s.storeName,
+              description: s.businessName,
+            })),
+          ),
+        ],
       };
     }
 
     if (action === COM_BUTTONS.purchases) {
+      comCtx.guidedEntry = "purchase";
       return {
         step: "com_home",
         commerceContext: comCtx,
         messages: [
-          txt(
-            `🚚 *Achats & Approvisionnements (${store.storeName})*\n\nÉcrivez ou dictez votre achat :\n• _« J'ai acheté 10 cartons de savon à 8 000 francs le carton »_\n• _« J'ai acheté 20 cartons de lait à 12 000 francs chez mon fournisseur habituel »_`,
-          ),
+          btns("🚚 *Nouvel achat* : produit, quantité ?", [
+            { id: COM_BUTTONS.supplierPay, label: "💵 Payer fourn." },
+            { id: COM_BUTTONS.home, label: "🏪 Menu Commerce" },
+          ]),
         ],
+      };
+    }
+
+    if (action === COM_BUTTONS.supplierPay) {
+      if (!store.permissions.canManagePurchases) {
+        throw new CommerceError(403, "FORBIDDEN", "Accès réservé au responsable ou propriétaire.");
+      }
+      comCtx.pendingOp = {
+        kind: "supplier_payment",
+        storeId: store.storeId,
+        awaitingField: "supplier_name",
+      };
+      return {
+        step: "com_pending",
+        commerceContext: comCtx,
+        messages: [txt("Quel fournisseur payer ?")],
       };
     }
 
@@ -3334,27 +3998,45 @@ export async function handleCommerceMessage(
       );
     }
 
-    if (action === COM_BUTTONS.closeCash) {
-      comCtx.pendingOp = { kind: "close_cash", storeId: store.storeId, awaitingField: "physical_balance" };
-      return {
-        step: "com_pending",
-        commerceContext: comCtx,
-        messages: [txt("Combien d'argent en *espèces* avez-vous compté physiquement en caisse ?")],
-      };
-    }
-
-    if (action === COM_BUTTONS.expenses) {
+    if (action === COM_BUTTONS.openCash) {
+      const opened = await openCashSession(input.userId, {
+        storeId: store.storeId,
+        registerType: "cash",
+      });
       return {
         step: "com_home",
         commerceContext: comCtx,
         messages: [
           btns(
-            `🧾 *Dépenses & Retraits (${store.storeName})*\n\nDites-moi votre dépense naturellement *(ex : « J'ai dépensé 3 000 pour le transport »)* ou choisissez :`,
+            `🔓 *Caisse ouverte* (${formatMoney(opened.session.openingBalance, store.currency)})`,
             [
-              { id: COM_BUTTONS.withdrawal, label: "💼 Retrait perso" },
+              { id: COM_BUTTONS.closeCash, label: "🔒 Fermer caisse" },
               { id: COM_BUTTONS.home, label: "🏪 Menu Commerce" },
             ],
           ),
+        ],
+      };
+    }
+
+    if (action === COM_BUTTONS.closeCash) {
+      comCtx.pendingOp = { kind: "close_cash", storeId: store.storeId, awaitingField: "physical_balance" };
+      return {
+        step: "com_pending",
+        commerceContext: comCtx,
+        messages: [txt("Espèces comptées en caisse ?")],
+      };
+    }
+
+    if (action === COM_BUTTONS.expenses) {
+      comCtx.guidedEntry = "expense";
+      return {
+        step: "com_home",
+        commerceContext: comCtx,
+        messages: [
+          btns("🧾 *Nouvelle dépense* : montant, motif ?", [
+            { id: COM_BUTTONS.withdrawal, label: "💼 Retrait perso" },
+            { id: COM_BUTTONS.home, label: "🏪 Menu Commerce" },
+          ]),
         ],
       };
     }
@@ -3369,11 +4051,11 @@ export async function handleCommerceMessage(
       return {
         step: "com_pending",
         commerceContext: comCtx,
-        messages: [txt("Quel montant souhaitez-vous retirer de la caisse pour vous ?")],
+        messages: [txt("Montant du retrait personnel ?")],
       };
     }
 
-    if (action === COM_BUTTONS.debts) {
+    if (action === COM_BUTTONS.debts || action === COM_BUTTONS.debtList) {
       return executeParsedIntent(
         { intent: "query_debtors", confidence: 1, source: "deterministic" },
         input,
@@ -3392,8 +4074,18 @@ export async function handleCommerceMessage(
       return {
         step: "com_pending",
         commerceContext: comCtx,
-        messages: [txt("Quel client vous a réglé tout ou partie de sa dette ?")],
+        messages: [txt("Quel client a payé ?")],
       };
+    }
+
+    if (action === COM_BUTTONS.undoLastSale) {
+      return executeParsedIntent(
+        { intent: "cancel_last_sale", confidence: 1, source: "deterministic" },
+        input,
+        ctx,
+        store,
+        comCtx,
+      );
     }
 
     if (action === COM_BUTTONS.reports) {
@@ -3401,10 +4093,10 @@ export async function handleCommerceMessage(
         throw new CommerceError(403, "FORBIDDEN", "Les rapports financiers sont réservés au propriétaire.");
       }
       return {
-        step: "com_home",
+        step: "com_reports_menu",
         commerceContext: comCtx,
         messages: [
-          listMsg("Quel rapport souhaitez-vous consulter ?", "Mes Bilans", [
+          listMsg("Quel bilan consulter ?", "Mes Bilans", [
             { id: COM_BUTTONS.reportToday, label: "📅 Aujourd'hui", description: "Ventes, caisse et bénéfice du jour" },
             { id: COM_BUTTONS.reportWeek, label: "📆 Cette semaine", description: "Performances hebdomadaires" },
             { id: COM_BUTTONS.reportMonth, label: "🗓️ Ce mois-ci", description: "Résultat mensuel complet" },
@@ -3464,17 +4156,17 @@ export async function handleCommerceMessage(
         commerceContext: comCtx,
         messages: [
           btns(
-            `📒 *Comptabilité de gestion (${store.businessName})*\n\n` +
-              `*Compte de résultat :*\n` +
-              `• Chiffre d'affaires : ${formatMoney(pl.revenue, store.currency)}\n` +
+            `📒 *Comptabilité (${store.businessName})*\n\n` +
+              `*Résultat :*\n` +
+              `• CA : ${formatMoney(pl.revenue, store.currency)}\n` +
               `• CMV : ${formatMoney(pl.cogs, store.currency)}\n` +
-              `• Marge brute : ${formatMoney(pl.grossMargin, store.currency)}\n` +
+              `• Marge : ${formatMoney(pl.grossMargin, store.currency)}\n` +
               `• Charges : ${formatMoney(pl.totalExpenses, store.currency)}\n` +
-              `• *Résultat net estimé : ${formatMoney(pl.netProfit, store.currency)}*\n\n` +
-              `*Bilan simplifié :*\n` +
-              `• Actif total : ${formatMoney(bs.assets.totalAssets, store.currency)} (Trésorerie ${formatMoney(bs.assets.cash, store.currency)} · Stock ${formatMoney(bs.assets.inventory, store.currency)} · Clients ${formatMoney(bs.assets.receivables, store.currency)})\n` +
-              `• Passif + Capitaux : ${formatMoney(bs.liabilitiesAndEquity.totalLiabilitiesAndEquity, store.currency)}\n` +
-              `• Équilibre Balance : ${trial.isBalanced && bs.isBalanced ? "✅ Équilibrée" : "⚠️ Vérification requise"}\n\n` +
+              `• *Net : ${formatMoney(pl.netProfit, store.currency)}*\n\n` +
+              `*Bilan :*\n` +
+              `• Actif : ${formatMoney(bs.assets.totalAssets, store.currency)}\n` +
+              `• Passif : ${formatMoney(bs.liabilitiesAndEquity.totalLiabilitiesAndEquity, store.currency)}\n` +
+              `• Balance : ${trial.isBalanced && bs.isBalanced ? "✅ Équilibrée" : "⚠️ Vérifier"}\n\n` +
               `_${pl.disclaimer}_`,
             [
               { id: COM_BUTTONS.exportExcel, label: "📊 Export Excel" },
@@ -3531,7 +4223,7 @@ export async function handleCommerceMessage(
       return {
         step: "com_pending",
         commerceContext: comCtx,
-        messages: [txt("Quel est le *nom* du vendeur ou responsable à ajouter ?")],
+        messages: [txt("Quel *nom* pour ce vendeur ?")],
       };
     }
 
@@ -3563,7 +4255,33 @@ export async function handleCommerceMessage(
       return {
         step: "com_pending",
         commerceContext: comCtx,
-        messages: [txt("Quel est le *nom* de votre nouveau point de vente ?")],
+        messages: [txt("Nom de la nouvelle boutique ?")],
+      };
+    }
+
+    if (action === COM_BUTTONS.addBusiness) {
+      if (store.role !== "owner") {
+        throw new CommerceError(403, "FORBIDDEN", "Seul le propriétaire peut créer un commerce.");
+      }
+      comCtx.pendingOp = { kind: "add_business", awaitingField: "name" };
+      return {
+        step: "com_pending",
+        commerceContext: comCtx,
+        messages: [txt("Nom du nouveau commerce ?")],
+      };
+    }
+
+    if (action === COM_BUTTONS.settings) {
+      return {
+        step: "com_home",
+        commerceContext: comCtx,
+        messages: [
+          btns(`⚙️ *Paramètres (${store.storeName})*`, [
+            { id: COM_BUTTONS.toggleFastMode, label: "⚡ Validation rapide" },
+            ...(store.role === "owner" ? [{ id: COM_BUTTONS.addStore, label: "➕ Ajouter boutique" }] : []),
+            { id: COM_BUTTONS.home, label: "🏪 Menu Commerce" },
+          ]),
+        ],
       };
     }
 
@@ -3574,15 +4292,15 @@ export async function handleCommerceMessage(
       ]);
       const paidPlans = plans.filter((p) => !p.isTrial);
       const statusText = sub
-        ? `💳 *Votre abonnement :* ${sub.plan.name} (*${sub.status}*)\nValide jusqu'au ${sub.currentPeriodEnd.toLocaleDateString("fr-FR")}\nLimites : ${sub.plan.maxStores + sub.extraStoresPurchased} boutique(s), ${sub.plan.maxEmployees} employé(s).`
-        : "💳 Vous n'avez pas encore d'abonnement actif.";
+        ? `💳 *${sub.plan.name}* (*${sub.status}*) · fin ${sub.currentPeriodEnd.toLocaleDateString("fr-FR")}`
+        : "💳 Aucun abonnement actif.";
 
       return {
-        step: "com_home",
+        step: "com_sub_pick",
         commerceContext: comCtx,
         messages: [
           listMsg(
-            `${statusText}\n\nChoisissez un forfait à souscrire ou renouveler :`,
+            `${statusText}\nChoisissez votre forfait :`,
             "Forfaits Commerce",
             paidPlans.map((p) => ({
               id: `com_sub_plan_${p.code}`,
@@ -3604,11 +4322,7 @@ export async function handleCommerceMessage(
         step: "com_home",
         commerceContext: comCtx,
         messages: [
-          txt(
-            next
-              ? "⚡ *Validation rapide activée* : les ventes simples complètes seront enregistrées directement."
-              : "🛡️ *Confirmation systématique activée* : chaque opération demandera un récapitulatif avant validation.",
-          ),
+          txt(next ? "⚡ Validation rapide activée." : "🛡️ Confirmation systématique activée."),
         ],
       };
     }
@@ -3618,7 +4332,7 @@ export async function handleCommerceMessage(
         return {
           step: "com_home",
           commerceContext: comCtx,
-          messages: [txt("Aucune vente récente disponible pour générer un reçu PDF.")],
+          messages: [txt("Aucune vente récente.")],
         };
       }
       const pdf = await generateSaleReceiptPdf(input.userId, comCtx.lastConfirmedSaleId);
@@ -3633,7 +4347,7 @@ export async function handleCommerceMessage(
             documentCaption: "🧾 Reçu de vente PDF",
             documentUrl: pdf.downloadPath,
           },
-          btns("Que souhaitez-vous faire ensuite ?", [
+          btns("Ensuite ?", [
             { id: COM_BUTTONS.sale, label: "💰 Autre vente" },
             { id: COM_BUTTONS.home, label: "🏪 Menu Commerce" },
           ]),
@@ -3641,8 +4355,11 @@ export async function handleCommerceMessage(
       };
     }
 
-    // 8. Compréhension du langage naturel (Déterministe + DeepSeek)
+    // 8. Compréhension du langage naturel (Déterministe + DeepSeek + saisie guidée)
     if (input.text.trim() !== "") {
+      const guided = comCtx.guidedEntry;
+      comCtx.guidedEntry = undefined;
+
       const [products, customers, suppliers] = await Promise.all([
         db.comProduct.findMany({
           where: { storeId: store.storeId, isArchived: false },
@@ -3661,7 +4378,7 @@ export async function handleCommerceMessage(
         }),
       ]);
 
-      const parsed = await interpretCommerceMessage({
+      let parsed = await interpretCommerceMessage({
         userId: input.userId,
         businessId: store.businessId,
         storeId: store.storeId,
@@ -3672,6 +4389,14 @@ export async function handleCommerceMessage(
         customers: customers.map((c) => c.name),
         suppliers: suppliers.map((s) => s.name),
       });
+
+      if (
+        guided &&
+        (parsed.intent === "unknown" || (guided !== "expense" && parsed.intent === "query_stock"))
+      ) {
+        const guidedParsed = parseGuidedEntryInput(guided, input.text);
+        if (guidedParsed) parsed = guidedParsed;
+      }
 
       if (parsed.intent === "manage_subscription") {
         return handleCommerceMessage({ ...input, action: COM_BUTTONS.sub });
@@ -3708,7 +4433,7 @@ export async function handleCommerceMessage(
       step: hasStore ? "com_home" : "welcome",
       commerceContext: comCtx,
       messages: [
-        btns("Oups, une erreur technique est survenue. Réessayez ou revenez au menu.", [
+        btns("Erreur technique. Réessayez.", [
           ...(hasStore
             ? [{ id: COM_BUTTONS.home, label: "🏪 Menu Commerce" }]
             : [{ id: COM_BUTTONS.menuCommerce, label: "🔄 Réessayer" }]),

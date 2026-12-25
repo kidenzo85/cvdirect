@@ -308,6 +308,7 @@ export interface CommerceSessionContext {
     }>;
   };
   lastConfirmedSaleId?: string;
+  guidedEntry?: "sale" | "purchase" | "expense";
 }
 
 export const ZERO_DECIMAL_CURRENCIES = new Set(["XAF", "XOF", "GNF", "RWF", "JPY", "KRW"]);
