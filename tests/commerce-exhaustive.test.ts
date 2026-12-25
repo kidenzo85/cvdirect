@@ -195,15 +195,10 @@ describe("Service 2 — Exhaustive Commerce, UX, RBAC, Subscriptions & Accountin
     assert.match(r1[0]?.text ?? "", /prénom et nom/i);
 
     await processIncomingMessage(PHONE_ONB, { kind: "text", text: "Aminata Diallo" }, `s1-2-${RUN_TAG}`);
-    await processIncomingMessage(PHONE_ONB, { kind: "text", text: "Épicerie Diallo" }, `s1-3-${RUN_TAG}`);
-    await processIncomingMessage(PHONE_ONB, { kind: "text", text: "Alimentation" }, `s1-4-${RUN_TAG}`);
-    await processIncomingMessage(PHONE_ONB, { kind: "text", text: "Bastos, Yaoundé" }, `s1-5-${RUN_TAG}`);
-    await processIncomingMessage(PHONE_ONB, { kind: "button", buttonId: "com_no", text: "Non" }, `s1-6-${RUN_TAG}`);
-    await processIncomingMessage(PHONE_ONB, { kind: "button", buttonId: "com_skip", text: "Passer" }, `s1-7-${RUN_TAG}`);
-    await processIncomingMessage(PHONE_ONB, { kind: "text", text: "500000" }, `s1-8-${RUN_TAG}`);
-    await processIncomingMessage(PHONE_ONB, { kind: "button", buttonId: "com_skip", text: "Passer" }, `s1-9-${RUN_TAG}`);
-    await processIncomingMessage(PHONE_ONB, { kind: "button", buttonId: "com_skip", text: "Passer" }, `s1-10-${RUN_TAG}`);
-    const rDone = await processIncomingMessage(PHONE_ONB, { kind: "button", buttonId: "com_skip", text: "Passer" }, `s1-11-${RUN_TAG}`);
+    await processIncomingMessage(PHONE_ONB, { kind: "text", text: "Épicerie Diallo, Alimentation, Bastos, Yaoundé" }, `s1-3-${RUN_TAG}`);
+    await processIncomingMessage(PHONE_ONB, { kind: "text", text: "Caisse 500000, MoMo 100000" }, `s1-4-${RUN_TAG}`);
+    await processIncomingMessage(PHONE_ONB, { kind: "text", text: "Savon Luxe 750 10" }, `s1-5-${RUN_TAG}`);
+    const rDone = await processIncomingMessage(PHONE_ONB, { kind: "button", buttonId: "com_onb_finish", text: "✅ Terminer" }, `s1-6-${RUN_TAG}`);
 
     assert.ok(rDone.some((m) => (m.text ?? "").includes("espace commercial est prêt")));
 
@@ -845,14 +840,9 @@ describe("Service 2 — Exhaustive Commerce, UX, RBAC, Subscriptions & Accountin
       await processIncomingMessage(phoneShort, { kind: "text", text: "🏪 Gérer commerce" }, `s18-4-${RUN_TAG}`);
       await processIncomingMessage(phoneShort, { kind: "text", text: "Koffi Mensah" }, `s18-5-${RUN_TAG}`);
       await processIncomingMessage(phoneShort, { kind: "text", text: "Supermarché Koffi" }, `s18-6-${RUN_TAG}`);
-      await processIncomingMessage(phoneShort, { kind: "text", text: "Alimentation" }, `s18-7-${RUN_TAG}`);
-      await processIncomingMessage(phoneShort, { kind: "text", text: "Douala" }, `s18-8-${RUN_TAG}`);
-      await processIncomingMessage(phoneShort, { kind: "text", text: "❌ Non, continuer" }, `s18-9-${RUN_TAG}`);
-      await processIncomingMessage(phoneShort, { kind: "text", text: "⏭️ Passer" }, `s18-10-${RUN_TAG}`);
-      await processIncomingMessage(phoneShort, { kind: "text", text: "⏭️ Passer" }, `s18-11-${RUN_TAG}`);
-      await processIncomingMessage(phoneShort, { kind: "text", text: "⏭️ Passer" }, `s18-12-${RUN_TAG}`);
-      await processIncomingMessage(phoneShort, { kind: "text", text: "⏭️ Passer" }, `s18-13-${RUN_TAG}`);
-      await processIncomingMessage(phoneShort, { kind: "text", text: "⏭️ Passer" }, `s18-14-${RUN_TAG}`);
+      await processIncomingMessage(phoneShort, { kind: "text", text: "⏭️ Passer" }, `s18-7-${RUN_TAG}`);
+      await processIncomingMessage(phoneShort, { kind: "text", text: "⏭️ Passer" }, `s18-8-${RUN_TAG}`);
+      await processIncomingMessage(phoneShort, { kind: "text", text: "✅ Terminer" }, `s18-9-${RUN_TAG}`);
       const stShortDone = await db.wConversationState.findFirst({ where: { user: { whatsappNumber: phoneShort } } });
       assert.equal(stShortDone?.step, "com_home");
 
@@ -956,6 +946,124 @@ describe("Service 2 — Exhaustive Commerce, UX, RBAC, Subscriptions & Accountin
       assert.ok(inviteNotif, "Expected employee_invitation notification record for invited seller");
     } finally {
       await db.wUser.deleteMany({ where: { whatsappNumber: invitedPhone } }).catch(() => {});
+    }
+  });
+
+  it("Scenario 20: Ultra-short onboarding & 1-step daily text/voice ops (purchase, stock in, adjust, expense, payments, undo & RBAC)", async () => {
+    const phoneFast = `${PHONE_TAP}9`;
+    try {
+      // 1) Ultra-short onboarding: 1 combined identity+business line + finish
+      await processIncomingMessage(phoneFast, { kind: "list_reply", listId: "menu_commerce", text: "Gérer commerce" }, `s20-onb0-${RUN_TAG}`);
+      const rFastBiz = await processIncomingMessage(
+        phoneFast,
+        { kind: "text", text: "Marie Claire, Depot Claire, Cosmétiques, Douala" },
+        `s20-onb1-${RUN_TAG}`,
+      );
+      assert.match(rFastBiz[0]?.text ?? "", /Depot Claire/i);
+      const rFastDone = await processIncomingMessage(
+        phoneFast,
+        { kind: "button", buttonId: "com_onb_finish", text: "✅ Terminer" },
+        `s20-onb2-${RUN_TAG}`,
+      );
+      assert.ok(rFastDone.some((m) => (m.text ?? "").includes("espace commercial est prêt")));
+
+      // 2) Voice/text 1-step stock entry ("Entrée stock 20 sacs de riz")
+      const rStockIn = await processIncomingMessage(
+        phoneFast,
+        { kind: "audio", text: "Entrée stock 20 sacs de riz" },
+        `s20-stkin-${RUN_TAG}`,
+      );
+      assert.match(rStockIn[0]?.text ?? "", /Stock ajouté/i);
+      const fastState1 = await db.wConversationState.findFirst({ where: { user: { whatsappNumber: phoneFast } } });
+      assert.equal(fastState1?.step, "com_home");
+
+      // Undo stock entry in 1 click
+      const rUndoMove = await processIncomingMessage(
+        phoneFast,
+        { kind: "button", buttonId: "com_undo_move", text: "↩️ Annuler" },
+        `s20-undo-${RUN_TAG}`,
+      );
+      assert.match(rUndoMove[0]?.text ?? "", /Mouvement annulé/i);
+
+      // 3) 1-step purchase by voice transcript
+      const rPur = await processIncomingMessage(
+        phoneFast,
+        { kind: "audio", text: "J'ai acheté 10 cartons de savon à 8000" },
+        `s20-pur-${RUN_TAG}`,
+      );
+      assert.match(rPur[0]?.text ?? "", /Achat enregistré/i);
+
+      // 4) 1-step sale by text ("J'ai vendu 2 cartons de savon à 10000 en espèces")
+      const rSale = await processIncomingMessage(
+        phoneFast,
+        { kind: "text", text: "J'ai vendu 2 cartons de savon à 10000 en espèces" },
+        `s20-sale-${RUN_TAG}`,
+      );
+      assert.match(rSale[0]?.text ?? "", /Vente enregistrée/i);
+
+      // 5) 1-step inventory adjust & breakage
+      const rInv = await processIncomingMessage(
+        phoneFast,
+        { kind: "text", text: "Il reste 12 savon" },
+        `s20-inv-${RUN_TAG}`,
+      );
+      assert.match(rInv[0]?.text ?? "", /Stock mis à jour/i);
+      const rBreak = await processIncomingMessage(
+        phoneFast,
+        { kind: "text", text: "J'ai cassé 2 savon" },
+        `s20-brk-${RUN_TAG}`,
+      );
+      assert.match(rBreak[0]?.text ?? "", /Stock mis à jour/i);
+
+      // 6) 1-step expense ("3000 transport") & withdrawal ("Retrait caisse 5000")
+      const rExp = await processIncomingMessage(
+        phoneFast,
+        { kind: "text", text: "3000 transport" },
+        `s20-exp-${RUN_TAG}`,
+      );
+      assert.match(rExp[0]?.text ?? "", /Dépense enregistrée/i);
+      const rWith = await processIncomingMessage(
+        phoneFast,
+        { kind: "text", text: "Retrait caisse 5000" },
+        `s20-with-${RUN_TAG}`,
+      );
+      assert.match(rWith[0]?.text ?? "", /Retrait enregistré/i);
+
+      // 7) 1-step customer debt, debt payment & supplier purchase+payment
+      const rNewDebt = await processIncomingMessage(
+        phoneFast,
+        { kind: "text", text: "Client Paul me doit 3000" },
+        `s20-cdebt-${RUN_TAG}`,
+      );
+      assert.match(rNewDebt[0]?.text ?? "", /Créance enregistrée/i);
+      const rDebtPay = await processIncomingMessage(
+        phoneFast,
+        { kind: "text", text: "Paul a payé 1500" },
+        `s20-dpay-${RUN_TAG}`,
+      );
+      assert.match(rDebtPay[0]?.text ?? "", /Paiement reçu/i);
+
+      await processIncomingMessage(
+        phoneFast,
+        { kind: "text", text: "J'ai acheté 5 savons à 400 chez Fournisseur Alpha à crédit" },
+        `s20-purcred-${RUN_TAG}`,
+      );
+      const rSupPay = await processIncomingMessage(
+        phoneFast,
+        { kind: "text", text: "Payé 500 au fournisseur Alpha" },
+        `s20-spay-${RUN_TAG}`,
+      );
+      assert.match(rSupPay[0]?.text ?? "", /Fournisseur payé/i);
+
+      // 8) RBAC preserved: seller cannot add stock or purchase
+      const rSellerForb = await processIncomingMessage(
+        PHONE_SELLER,
+        { kind: "text", text: "Entrée stock 10 savons" },
+        `s20-rbac-${RUN_TAG}`,
+      );
+      assert.match(rSellerForb[0]?.text ?? "", /réservé|accès|propriétaire|responsable/i);
+    } finally {
+      await db.wUser.deleteMany({ where: { whatsappNumber: phoneFast } }).catch(() => {});
     }
   });
 });

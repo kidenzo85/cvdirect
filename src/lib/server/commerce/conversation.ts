@@ -49,6 +49,7 @@ import {
   findProductFuzzy,
   getLowAndOutOfStockProducts,
   listStoreProducts,
+  resolveUnitFactor,
   transferStock,
 } from "./inventory";
 import {
@@ -118,6 +119,7 @@ export const COM_BUTTONS = {
   catImport: "com_cat_import",
   catVoice: "com_cat_voice",
   addProduct: "com_add_product",
+  stockIn: "com_stock_in",
   adjustStock: "com_adjust_stock",
   transferStock: "com_transfer_stock",
   lowStock: "com_low_stock",
@@ -142,6 +144,8 @@ export const COM_BUTTONS = {
   empPerf: "com_emp_perf",
   toggleFastMode: "com_fast_mode",
   undoLastSale: "com_undo_last",
+  undoLastMove: "com_undo_move",
+  onbFinish: "com_onb_finish",
   receiptLast: "com_receipt_last",
   subMyCoolPay: "com_sub_mycoolpay",
   subPayPal: "com_sub_paypal",
@@ -419,6 +423,7 @@ async function resolvePendingSaleStep(
   store: StoreMemberAccess,
   ctx: UserCommerceContext,
   comCtx: CommerceSessionContext,
+  options?: { directComplete?: boolean },
 ): Promise<CommerceDispatchOutput> {
   // 1. Résoudre les produits + prix manquants un par un
   for (let i = 0; i < op.items.length; i += 1) {
@@ -512,7 +517,7 @@ async function resolvePendingSaleStep(
 
   // 4. Mode confirmation rapide si activé et aucune anomalie / crédit
   if (
-    ctx.profile?.fastConfirmMode &&
+    (ctx.profile?.fastConfirmMode || options?.directComplete) &&
     !hasCredit &&
     !op.stockWarning &&
     !op.duplicateWarning
@@ -593,6 +598,39 @@ async function executePendingSale(
   };
 }
 
+async function completeOnboarding(
+  userId: string,
+  comCtx: CommerceSessionContext,
+  banner = "",
+): Promise<CommerceDispatchOutput> {
+  await db.comUserProfile.updateMany({
+    where: { userId },
+    data: {
+      onboardingStep: "completed",
+      onboardingCompletedAt: new Date(),
+      // Active la validation en 1 étape par défaut pour les nouveaux utilisateurs WhatsApp
+      fastConfirmMode: true,
+    },
+  });
+  comCtx.onboarding = undefined;
+  const resolved = await resolveUserCommerceContext(userId, comCtx.activeStoreId);
+  return {
+    step: "com_home",
+    commerceContext: comCtx,
+    messages: [
+      txt(`${banner}🎉 *Votre espace commercial est prêt !*`),
+      ...formatCommerceMenu(resolved),
+    ],
+  };
+}
+
+function parseCombinedBizParts(raw: string): string[] {
+  return raw
+    .split(/[,;\n]+|\s+-\s+/)
+    .map((p) => sanitizeText(p, 100))
+    .filter((p) => p.length >= 2);
+}
+
 async function handleOnboardingStep(
   input: CommerceDispatchInput,
   comCtx: CommerceSessionContext,
@@ -602,6 +640,64 @@ async function handleOnboardingStep(
   const onb = comCtx.onboarding ?? {};
   comCtx.onboarding = onb;
 
+  const bare = keyNormCom(text);
+  const isFinishCmd =
+    action === COM_BUTTONS.onbFinish ||
+    bare === "terminer" ||
+    bare === "fini" ||
+    bare === "passer tout";
+
+  const askInitBalances = (bizName: string): CommerceDispatchOutput => ({
+    step: "com_onb_init_cash",
+    commerceContext: comCtx,
+    messages: [
+      btns(
+        `✅ *${bizName}* prêt (essai 14j) !\n💵 *Soldes de départ* (Caisse, MoMo) ?\n*(ex : 500000 ou Caisse 200000, MoMo 50000)*`,
+        [
+          { id: COM_BUTTONS.skip, label: "⏭️ Passer" },
+          { id: COM_BUTTONS.onbFinish, label: "✅ Terminer" },
+        ],
+      ),
+    ],
+  });
+
+  const askExtrasStep = (prefix = ""): CommerceDispatchOutput => ({
+    step: "com_onb_extras",
+    commerceContext: comCtx,
+    messages: [
+      btns(
+        `${prefix}📦 *Produits, vendeur ou 2e boutique ?*\nEnvoyez vos produits *(Riz 18000, Savon 750)* ou :`,
+        [
+          { id: COM_BUTTONS.onbFinish, label: "✅ Terminer" },
+          { id: COM_BUTTONS.addEmployee, label: "👥 + Vendeur" },
+          { id: COM_BUTTONS.addStore, label: "🏬 + Boutique" },
+        ],
+      ),
+    ],
+  });
+
+  const finalizeBusinessCreation = async (locRaw: string, activityFallback = "Commerce général") => {
+    const loc = sanitizeText(locRaw || "Douala", 100) || "Douala";
+    const cityPart = loc.includes(",") ? loc.split(",").pop()!.trim() : loc;
+    const storeName = loc.includes(",") ? `Boutique ${loc.split(",")[0].trim()}` : `Boutique ${cityPart}`;
+    onb.city = cityPart;
+    onb.storeName = storeName;
+
+    const created = await createBusinessWithStore(userId, {
+      ownerName: onb.ownerName,
+      businessName: onb.businessName || "Mon Commerce",
+      activityType: onb.activityType || activityFallback,
+      city: cityPart,
+      storeName,
+      storeLocation: loc,
+    });
+    onb.businessId = created.business.id;
+    onb.storeId = created.store.id;
+    comCtx.activeBusinessId = created.business.id;
+    comCtx.activeStoreId = created.store.id;
+    return askInitBalances(created.business.name);
+  };
+
   if (step === "com_onb_owner_name") {
     if (text.trim().length < 2) {
       return {
@@ -610,14 +706,69 @@ async function handleOnboardingStep(
         messages: [txt("👋 Votre *prénom et nom* ?")],
       };
     }
-    onb.ownerName = sanitizeText(text, 80);
+    const parts = parseCombinedBizParts(text);
+    onb.ownerName = parts[0] ?? sanitizeText(text, 80);
+    if (parts.length >= 2) {
+      onb.businessName = parts[1];
+      if (parts.length >= 4) {
+        onb.activityType = parts[2];
+        return finalizeBusinessCreation(parts.slice(3).join(", "));
+      }
+      if (parts.length === 3) {
+        onb.activityType = "Commerce général";
+        return finalizeBusinessCreation(parts[2]);
+      }
+      return {
+        step: "com_onb_location",
+        commerceContext: comCtx,
+        messages: [
+          btns("📍 *Activité et ville* ? *(Alimentation, Douala)*", [
+            { id: COM_BUTTONS.skip, label: "⏭️ Passer" },
+          ]),
+        ],
+      };
+    }
     return {
-      step: "com_onb_biz_name",
+      step: "com_onb_biz_info",
       commerceContext: comCtx,
-      messages: [txt("Nom de votre commerce ?")],
+      messages: [
+        txt("🏪 *Nom du commerce*, activité et ville ?\n*(ex : Épicerie Diallo, Alimentation, Yaoundé)*"),
+      ],
     };
   }
 
+  if (step === "com_onb_biz_info") {
+    const parts = parseCombinedBizParts(text);
+    if (parts.length === 0) {
+      return {
+        step: "com_onb_biz_info",
+        commerceContext: comCtx,
+        messages: [
+          txt("🏪 *Nom du commerce*, activité et ville ?\n*(ex : Épicerie Diallo, Alimentation, Yaoundé)*"),
+        ],
+      };
+    }
+    onb.businessName = parts[0];
+    if (parts.length >= 3) {
+      onb.activityType = parts[1];
+      return finalizeBusinessCreation(parts.slice(2).join(", "));
+    }
+    if (parts.length === 2) {
+      onb.activityType = "Commerce général";
+      return finalizeBusinessCreation(parts[1]);
+    }
+    return {
+      step: "com_onb_location",
+      commerceContext: comCtx,
+      messages: [
+        btns("📍 *Activité et ville* ? *(Alimentation, Douala)*", [
+          { id: COM_BUTTONS.skip, label: "⏭️ Passer" },
+        ]),
+      ],
+    };
+  }
+
+  // Fallback étapes granulaires (si session reprise)
   if (step === "com_onb_biz_name") {
     if (text.trim().length < 2) {
       return {
@@ -639,40 +790,207 @@ async function handleOnboardingStep(
     return {
       step: "com_onb_location",
       commerceContext: comCtx,
-      messages: [txt("Ville ou quartier ?")],
+      messages: [
+        btns("📍 *Ville ou quartier* ?", [{ id: COM_BUTTONS.skip, label: "⏭️ Passer" }]),
+      ],
     };
   }
 
   if (step === "com_onb_location") {
-    const loc = sanitizeText(text || "Douala", 100);
-    const cityPart = loc.includes(",") ? loc.split(",").pop()!.trim() : loc;
-    const storeName = loc.includes(",") ? `Boutique ${loc.split(",")[0].trim()}` : `Boutique ${loc}`;
-    onb.city = cityPart;
-    onb.storeName = storeName;
+    if (isSkip(flat, action)) {
+      return finalizeBusinessCreation("Douala", onb.activityType || "Commerce général");
+    }
+    const parts = parseCombinedBizParts(text);
+    if (!onb.activityType && parts.length >= 2) {
+      onb.activityType = parts[0];
+      return finalizeBusinessCreation(parts.slice(1).join(", "));
+    }
+    return finalizeBusinessCreation(text || "Douala");
+  }
 
-    const created = await createBusinessWithStore(userId, {
-      ownerName: onb.ownerName,
-      businessName: onb.businessName || "Mon Commerce",
-      activityType: onb.activityType || "Commerce général",
-      city: cityPart,
-      storeName,
-      storeLocation: loc,
+  if (step === "com_onb_init_cash") {
+    if (isFinishCmd) {
+      return completeOnboarding(userId, comCtx);
+    }
+    let prefix = "";
+    if (!isSkip(flat, action) && onb.storeId) {
+      const cashRe = /(?:caisse|esp[eè]ces?|cash)\s*:?\s*(\d[\d\s.,]*(?:mille|k)?)/i;
+      const momoRe = /(?:momo|mobile\s*money|orange|mtn)\s*:?\s*(\d[\d\s.,]*(?:mille|k)?)/i;
+      const mCash = text.match(cashRe);
+      const mMomo = text.match(momoRe);
+
+      if (mCash || mMomo) {
+        const partsDone: string[] = [];
+        const cashVal = mCash ? parseFrenchNumber(mCash[1]) : null;
+        const momoVal = mMomo ? parseFrenchNumber(mMomo[1]) : null;
+        if (cashVal !== null && cashVal >= 0) {
+          await initializeRegisterBalance(userId, { storeId: onb.storeId, type: "cash", amount: cashVal });
+          partsDone.push(`Caisse *${formatMoney(cashVal, "XAF")}*`);
+        }
+        if (momoVal !== null && momoVal >= 0) {
+          await initializeRegisterBalance(userId, { storeId: onb.storeId, type: "mobile_money", amount: momoVal });
+          partsDone.push(`MoMo *${formatMoney(momoVal, "XAF")}*`);
+        }
+        if (partsDone.length === 0) {
+          return {
+            step: "com_onb_init_cash",
+            commerceContext: comCtx,
+            messages: [
+              btns("Montant invalide *(ex : 500000 ou Caisse 200000, MoMo 50000)*", [
+                { id: COM_BUTTONS.skip, label: "⏭️ Passer" },
+                { id: COM_BUTTONS.onbFinish, label: "✅ Terminer" },
+              ]),
+            ],
+          };
+        }
+        prefix = `✅ ${partsDone.join(" · ")}\n\n`;
+      } else {
+        const amt = parseFrenchNumber(text);
+        if (amt === null || amt < 0) {
+          return {
+            step: "com_onb_init_cash",
+            commerceContext: comCtx,
+            messages: [
+              btns("Montant invalide *(ex : 500000)*", [
+                { id: COM_BUTTONS.skip, label: "⏭️ Passer" },
+                { id: COM_BUTTONS.onbFinish, label: "✅ Terminer" },
+              ]),
+            ],
+          };
+        }
+        await initializeRegisterBalance(userId, { storeId: onb.storeId, type: "cash", amount: amt });
+        prefix = `✅ Caisse : *${formatMoney(amt, "XAF")}*\n\n`;
+      }
+    }
+    return askExtrasStep(prefix);
+  }
+
+  if (step === "com_onb_extras") {
+    if (isFinishCmd || isSkip(flat, action) || isNo(flat, action)) {
+      return completeOnboarding(userId, comCtx);
+    }
+    if (action === COM_BUTTONS.addEmployee || flat.includes("vendeur")) {
+      return {
+        step: "com_onb_team",
+        commerceContext: comCtx,
+        messages: [
+          btns("👥 Nom et numéro WhatsApp ? *(Jean 2376...)*", [
+            { id: COM_BUTTONS.onbFinish, label: "✅ Terminer" },
+          ]),
+        ],
+      };
+    }
+    if (action === COM_BUTTONS.addStore || flat === "boutique" || flat.includes("ajouter boutique")) {
+      return {
+        step: "com_onb_extra_store_name",
+        commerceContext: comCtx,
+        messages: [
+          btns("🏬 Nom de l'autre boutique ?", [
+            { id: COM_BUTTONS.onbFinish, label: "✅ Terminer" },
+          ]),
+        ],
+      };
+    }
+
+    // Détection rapide employé inline : "Jean 237699001122"
+    const digitsMatch = text.match(/(\+?\d[\d\s-]{7,18}\d)/);
+    if (digitsMatch && onb.businessId && onb.storeId) {
+      const phone = canonWaPhoneDigits(digitsMatch[1]);
+      const name = sanitizeText(text.replace(digitsMatch[1], "").replace(/^(?:vendeur|employe)\s+/i, ""), 60) || "Vendeur";
+      if (phone.length >= 8) {
+        const inviteRes = await inviteEmployee(userId, {
+          businessId: onb.businessId,
+          storeId: onb.storeId,
+          name,
+          phone,
+          role: "seller",
+        }).catch(() => null);
+        if (inviteRes) {
+          const msg = inviteRes.whatsappInviteSent
+            ? `📩 *${inviteRes.member.displayName}* invité(e) !`
+            : `👥 *${inviteRes.member.displayName}* ajouté(e) : ${inviteRes.inviteWaLink}`;
+          return askExtrasStep(`${msg}\n\n`);
+        }
+      }
+    }
+
+    // Détection rapide boutique inline : "Boutique Akwa"
+    if (/^(?:boutique|magasin|point de vente)\s+/i.test(flat) && onb.businessId) {
+      const storeName = sanitizeText(text, 80);
+      if (storeName.length >= 3) {
+        const extra = await createStore(userId, {
+          businessId: onb.businessId,
+          name: storeName,
+          location: storeName,
+        });
+        return askExtrasStep(`✅ Boutique *${extra.name}* ajoutée !\n\n`);
+      }
+    }
+
+    // Détection dette client inline : "Dette Paul 15000"
+    const debtInline = text.match(/^(?:dette|cr[eé]ance)\s+([a-zA-ZÀ-ÿ\s-]{2,40}?)\s+(\d[\d\s.,]*(?:mille|k)?)$/i);
+    if (debtInline && onb.storeId) {
+      const amt = parseFrenchNumber(debtInline[2]);
+      if (amt && amt > 0) {
+        await createCustomerWithOptionalDebt(userId, {
+          storeId: onb.storeId,
+          name: debtInline[1].trim(),
+          initialDebtAmount: amt,
+        });
+        return askExtrasStep(`✅ Dette *${debtInline[1].trim()}* (${formatMoney(amt, "XAF")}) ajoutée !\n\n`);
+      }
+    }
+
+    // Sinon extraction de produits (texte, vocal, photo, Excel/PDF)
+    const extracted = await extractCatalogItems({
+      text: messageKind === "text" || messageKind === "audio" ? text : undefined,
+      imageBase64: input.imageBase64,
+      imageMime: input.imageMime,
+      documentBase64: input.documentBase64,
     });
-    onb.businessId = created.business.id;
-    onb.storeId = created.store.id;
-    comCtx.activeBusinessId = created.business.id;
-    comCtx.activeStoreId = created.store.id;
 
-    return {
-      step: "com_onb_extra_store",
-      commerceContext: comCtx,
-      messages: [
-        btns(`✅ *${created.business.name}* créé (essai 14j).\nAutre boutique ?`, [
-          { id: COM_BUTTONS.yes, label: "✅ Oui" },
-          { id: COM_BUTTONS.no, label: "❌ Non, continuer" },
-        ]),
-      ],
-    };
+    if (extracted.length > 0 && onb.storeId) {
+      if ((messageKind === "text" || messageKind === "audio") && extracted.length <= 15) {
+        let imported = 0;
+        for (const item of extracted) {
+          try {
+            await createProduct(userId, {
+              storeId: onb.storeId,
+              name: item.name,
+              sellPrice: item.sellPrice,
+              costPrice: item.costPrice,
+              initialQuantity: item.initialStock,
+              baseUnit: item.unit,
+              categoryName: item.category,
+            });
+            imported += 1;
+          } catch {
+            // Ignorer doublon éventuel
+          }
+        }
+        return askExtrasStep(`✅ *${imported} produit(s)* ajouté(s) !\n\n`);
+      }
+      onb.catalogItems = extracted;
+      const previewLines = extracted
+        .slice(0, 12)
+        .map(
+          (it, i) =>
+            `${i + 1}. *${it.name}* — ${formatMoney(it.sellPrice, "XAF")}` +
+            (it.initialStock !== null ? ` · Stock: ${it.initialStock} ${it.unit}` : ` · ${it.unit}`),
+        );
+      return {
+        step: "com_onb_catalog_confirm",
+        commerceContext: comCtx,
+        messages: [
+          btns(`📦 *${extracted.length} produit(s) :*\n${previewLines.join("\n")}\n\nImporter ?`, [
+            { id: COM_BUTTONS.confirm, label: "✅ Importer" },
+            { id: COM_BUTTONS.cancel, label: "❌ Recommencer" },
+          ]),
+        ],
+      };
+    }
+
+    return askExtrasStep("⚠️ Non reconnu. Ex : *Riz 18000* ou *Terminer*.\n\n");
   }
 
   if (step === "com_onb_extra_store") {
@@ -683,145 +1001,59 @@ async function handleOnboardingStep(
         messages: [txt("Nom de l'autre boutique ?")],
       };
     }
-    return {
-      step: "com_onb_catalog_mode",
-      commerceContext: comCtx,
-      messages: [
-        btns("Ajouter vos premiers produits ?", [
-          { id: COM_BUTTONS.catChat, label: "💬 Un par un" },
-          { id: COM_BUTTONS.catImport, label: "📋 Liste / Photo" },
-          { id: COM_BUTTONS.skip, label: "⏭️ Passer" },
-        ]),
-      ],
-    };
+    return askExtrasStep();
   }
 
   if (step === "com_onb_extra_store_name") {
-    if (isSkip(flat, action) || isNo(flat, action)) {
-      return {
-        step: "com_onb_catalog_mode",
-        commerceContext: comCtx,
-        messages: [
-          btns("Ajouter vos premiers produits ?", [
-            { id: COM_BUTTONS.catChat, label: "💬 Un par un" },
-            { id: COM_BUTTONS.catImport, label: "📋 Liste / Photo" },
-            { id: COM_BUTTONS.skip, label: "⏭️ Passer" },
-          ]),
-        ],
-      };
-    }
+    if (isFinishCmd) return completeOnboarding(userId, comCtx);
+    if (isSkip(flat, action) || isNo(flat, action)) return askExtrasStep();
     if (onb.businessId && text.trim().length >= 2) {
-      const store = await createStore(userId, {
+      const extraStore = await createStore(userId, {
         businessId: onb.businessId,
         name: sanitizeText(text, 80),
         location: sanitizeText(text, 100),
       });
-      return {
-        step: "com_onb_extra_store",
-        commerceContext: comCtx,
-        messages: [
-          btns(`✅ *${store.name}* ajoutée !\nAutre boutique ?`, [
-            { id: COM_BUTTONS.yes, label: "✅ Oui" },
-            { id: COM_BUTTONS.no, label: "❌ Non, continuer" },
-          ]),
-        ],
-      };
+      return askExtrasStep(`✅ Boutique *${extraStore.name}* ajoutée !\n\n`);
     }
     return {
       step: "com_onb_extra_store_name",
       commerceContext: comCtx,
-      messages: [txt("Nom de l'autre boutique ?")],
-    };
-  }
-
-  if (step === "com_onb_catalog_mode") {
-    if (isSkip(flat, action) || flat === "3") {
-      return {
-        step: "com_onb_init_cash",
-        commerceContext: comCtx,
-        messages: [
-          btns("Espèces en caisse actuellement ?", [
-            { id: COM_BUTTONS.skip, label: "⏭️ Passer" },
-          ]),
-        ],
-      };
-    }
-    if (action === COM_BUTTONS.catChat || flat === "1" || flat.includes("un par un")) {
-      return {
-        step: "com_onb_catalog_single",
-        commerceContext: comCtx,
-        messages: [
-          btns("Produit et prix ? *(Riz 18000)*", [
-            { id: COM_BUTTONS.skip, label: "⏭️ Passer" },
-          ]),
-        ],
-      };
-    }
-    return {
-      step: "com_onb_catalog_input",
-      commerceContext: comCtx,
       messages: [
-        btns("Envoyez votre liste produits", [
-          { id: COM_BUTTONS.skip, label: "⏭️ Passer" },
-        ]),
+        btns("🏬 Nom de l'autre boutique ?", [{ id: COM_BUTTONS.onbFinish, label: "✅ Terminer" }]),
       ],
     };
   }
 
-  if (step === "com_onb_catalog_single" || step === "com_onb_catalog_input") {
-    if (isSkip(flat, action) || flat === "terminer" || flat === "fini") {
-      return {
-        step: "com_onb_init_cash",
-        commerceContext: comCtx,
-        messages: [
-          btns("Espèces en caisse actuellement ?", [
-            { id: COM_BUTTONS.skip, label: "⏭️ Passer" },
-          ]),
-        ],
-      };
-    }
-
+  if (step === "com_onb_catalog_mode" || step === "com_onb_catalog_single" || step === "com_onb_catalog_input") {
+    if (isFinishCmd) return completeOnboarding(userId, comCtx);
+    if (isSkip(flat, action)) return askExtrasStep();
     const extracted = await extractCatalogItems({
       text: messageKind === "text" || messageKind === "audio" ? text : undefined,
       imageBase64: input.imageBase64,
       imageMime: input.imageMime,
       documentBase64: input.documentBase64,
     });
-
-    if (extracted.length === 0) {
-      return {
-        step,
-        commerceContext: comCtx,
-        messages: [
-          btns("Produit non reconnu. Ex : *Riz 18000*", [
-            { id: COM_BUTTONS.skip, label: "⏭️ Passer" },
-          ]),
-        ],
-      };
+    if (extracted.length > 0 && onb.storeId) {
+      let imported = 0;
+      for (const item of extracted) {
+        try {
+          await createProduct(userId, {
+            storeId: onb.storeId,
+            name: item.name,
+            sellPrice: item.sellPrice,
+            costPrice: item.costPrice,
+            initialQuantity: item.initialStock,
+            baseUnit: item.unit,
+            categoryName: item.category,
+          });
+          imported += 1;
+        } catch {
+          // Ignorer doublon éventuel
+        }
+      }
+      return askExtrasStep(`✅ *${imported} produit(s)* importé(s) !\n\n`);
     }
-
-    onb.catalogItems = extracted;
-    const previewLines = extracted
-      .slice(0, 12)
-      .map(
-        (it, i) =>
-          `${i + 1}. *${it.name}* — ${formatMoney(it.sellPrice, "XAF")}` +
-          (it.initialStock !== null ? ` · Stock: ${it.initialStock} ${it.unit}` : ` · ${it.unit}`),
-      );
-    if (extracted.length > 12) {
-      previewLines.push(`… +${extracted.length - 12} autre(s).`);
-    }
-
-    return {
-      step: "com_onb_catalog_confirm",
-      commerceContext: comCtx,
-      messages: [
-        btns(`📦 *${extracted.length} produit(s) :*\n${previewLines.join("\n")}\n\nImporter ?`, [
-          { id: COM_BUTTONS.confirm, label: "✅ Importer" },
-          { id: COM_BUTTONS.cancel, label: "❌ Recommencer" },
-        ]),
-      ],
-    };
+    return askExtrasStep("⚠️ Produit non reconnu. Ex : *Riz 18000*.\n\n");
   }
 
   if (step === "com_onb_catalog_confirm") {
@@ -844,104 +1076,22 @@ async function handleOnboardingStep(
         }
       }
       onb.catalogItems = undefined;
-      return {
-        step: "com_onb_init_cash",
-        commerceContext: comCtx,
-        messages: [
-          btns(`✅ *${imported} produit(s)* importé(s).\nEspèces en caisse actuellement ?`, [
-            { id: COM_BUTTONS.skip, label: "⏭️ Passer" },
-          ]),
-        ],
-      };
+      return askExtrasStep(`✅ *${imported} produit(s)* importé(s) !\n\n`);
     }
-    return {
-      step: "com_onb_catalog_input",
-      commerceContext: comCtx,
-      messages: [
-        btns("Envoyez votre liste produits", [
-          { id: COM_BUTTONS.skip, label: "⏭️ Passer" },
-        ]),
-      ],
-    };
+    onb.catalogItems = undefined;
+    return askExtrasStep();
   }
 
-  if (step === "com_onb_init_cash") {
-    if (!isSkip(flat, action) && onb.storeId) {
-      const amt = parseFrenchNumber(text);
-      if (amt === null || amt < 0) {
-        return {
-          step: "com_onb_init_cash",
-          commerceContext: comCtx,
-          messages: [
-            btns("Montant invalide. *(ex : 50 000)*", [
-              { id: COM_BUTTONS.skip, label: "⏭️ Passer" },
-            ]),
-          ],
-        };
-      }
-      await initializeRegisterBalance(userId, { storeId: onb.storeId, type: "cash", amount: amt });
-    }
-    return {
-      step: "com_onb_init_momo",
-      commerceContext: comCtx,
-      messages: [
-        btns("Solde Mobile Money pro ?", [
-          { id: COM_BUTTONS.skip, label: "⏭️ Passer" },
-        ]),
-      ],
-    };
-  }
-
-  if (step === "com_onb_init_momo") {
-    if (!isSkip(flat, action) && onb.storeId) {
-      const amt = parseFrenchNumber(text);
-      if (amt !== null && amt >= 0) {
-        await initializeRegisterBalance(userId, {
-          storeId: onb.storeId,
-          type: "mobile_money",
-          amount: amt,
-        });
-      }
-    }
-    return {
-      step: "com_onb_init_debts",
-      commerceContext: comCtx,
-      messages: [
-        btns("Dettes clients ? *(Paul 15000)*", [
-          { id: COM_BUTTONS.skip, label: "⏭️ Passer" },
-        ]),
-      ],
-    };
-  }
-
-  if (step === "com_onb_init_debts") {
-    if (!isSkip(flat, action) && onb.storeId) {
-      const m = text.match(/^([a-zA-ZÀ-ÿ\s-]{2,40}?)\s+(\d[\d\s.,]*(?:mille|k)?)/i);
-      if (m) {
-        const amt = parseFrenchNumber(m[2]);
-        if (amt && amt > 0) {
-          await createCustomerWithOptionalDebt(userId, {
-            storeId: onb.storeId,
-            name: m[1].trim(),
-            initialDebtAmount: amt,
-          });
-        }
-      }
-    }
-    return {
-      step: "com_onb_team",
-      commerceContext: comCtx,
-      messages: [
-        btns("Inviter vendeur ? *(Jean 2376...)*", [
-          { id: COM_BUTTONS.skip, label: "⏭️ Passer" },
-        ]),
-      ],
-    };
+  if (step === "com_onb_init_momo" || step === "com_onb_init_debts") {
+    if (isFinishCmd) return completeOnboarding(userId, comCtx);
+    return askExtrasStep();
   }
 
   if (step === "com_onb_team") {
+    if (isFinishCmd) return completeOnboarding(userId, comCtx);
+    if (isSkip(flat, action) || isNo(flat, action)) return askExtrasStep();
     let inviteBanner = "";
-    if (!isSkip(flat, action) && onb.businessId && onb.storeId) {
+    if (onb.businessId && onb.storeId) {
       const digitsMatch = text.match(/(\+?\d[\d\s-]{7,18}\d)/);
       if (digitsMatch) {
         const phone = canonWaPhoneDigits(digitsMatch[1]);
@@ -962,25 +1112,10 @@ async function handleOnboardingStep(
         }
       }
     }
-
-    await db.comUserProfile.updateMany({
-      where: { userId },
-      data: { onboardingStep: "completed", onboardingCompletedAt: new Date() },
-    });
-    comCtx.onboarding = undefined;
-
-    const resolved = await resolveUserCommerceContext(userId, comCtx.activeStoreId);
-    return {
-      step: "com_home",
-      commerceContext: comCtx,
-      messages: [
-        txt(`${inviteBanner}🎉 *Votre espace commercial est prêt !*`),
-        ...formatCommerceMenu(resolved),
-      ],
-    };
+    return askExtrasStep(inviteBanner);
   }
 
-  return { step: "com_home", commerceContext: comCtx, messages: [] };
+  return completeOnboarding(userId, comCtx);
 }
 
 function describePendingOp(op: PendingCommerceOp): string {
@@ -1156,7 +1291,7 @@ async function trySwitchContextFromPending(
   }
 
   comCtx.pendingOp = undefined;
-  return await executeParsedIntent(parsed, input, ctx, store, comCtx);
+  return await executeParsedIntent(parsed, input, ctx, store, comCtx, { directMode: true });
 }
 
 async function handlePendingOp(
@@ -1405,13 +1540,48 @@ async function handlePendingOp(
         };
       }
       op.pendingItemIndex = undefined;
-      if (op.paymentMethod) {
+      if (op.paymentMethod || ctx.profile?.fastConfirmMode) {
+        const method = op.paymentMethod ?? "cash";
+        if (ctx.profile?.fastConfirmMode) {
+          const created = await createPurchase(userId, {
+            storeId: store.storeId,
+            items: op.items.map((it) => ({
+              productId: it.productId,
+              productName: it.productName,
+              quantity: it.quantity,
+              unit: it.unit,
+              unitCost: it.unitCost ?? 0,
+            })),
+            supplierName: op.supplierName,
+            transportFee: op.transportFee,
+            paymentMethod: method,
+            paidAmount: op.paidAmount,
+            idempotencyKey: op.idempotencyKey,
+          });
+          comCtx.pendingOp = undefined;
+          return {
+            step: "com_home",
+            commerceContext: comCtx,
+            messages: [
+              btns(
+                `✅ *Achat enregistré !* (${created.purchaseNumber})\n` +
+                  `💰 Total : *${formatMoney(created.totalAmount, store.currency)}*` +
+                  (created.debtAmount > 0 ? `\n📝 Dette : *${formatMoney(created.debtAmount, store.currency)}*` : ""),
+                [
+                  { id: COM_BUTTONS.purchases, label: "🚚 Autre achat" },
+                  { id: COM_BUTTONS.stock, label: "📦 Voir stock" },
+                  { id: COM_BUTTONS.home, label: "🏪 Menu Commerce" },
+                ],
+              ),
+            ],
+          };
+        }
         op.awaitingField = "confirm";
         comCtx.pendingOp = op;
         return {
           step: "com_pending",
           commerceContext: comCtx,
-          messages: [buildPurchaseRecap(op.paymentMethod)],
+          messages: [buildPurchaseRecap(op.paymentMethod!)],
         };
       }
       op.awaitingField = "payment_method";
@@ -1445,6 +1615,40 @@ async function handlePendingOp(
         };
       }
       op.paymentMethod = m;
+      if (ctx.profile?.fastConfirmMode) {
+        const created = await createPurchase(userId, {
+          storeId: store.storeId,
+          items: op.items.map((it) => ({
+            productId: it.productId,
+            productName: it.productName,
+            quantity: it.quantity,
+            unit: it.unit,
+            unitCost: it.unitCost ?? 0,
+          })),
+          supplierName: op.supplierName,
+          transportFee: op.transportFee,
+          paymentMethod: m,
+          paidAmount: op.paidAmount,
+          idempotencyKey: op.idempotencyKey,
+        });
+        comCtx.pendingOp = undefined;
+        return {
+          step: "com_home",
+          commerceContext: comCtx,
+          messages: [
+            btns(
+              `✅ *Achat enregistré !* (${created.purchaseNumber})\n` +
+                `💰 Total : *${formatMoney(created.totalAmount, store.currency)}*` +
+                (created.debtAmount > 0 ? `\n📝 Dette : *${formatMoney(created.debtAmount, store.currency)}*` : ""),
+              [
+                { id: COM_BUTTONS.purchases, label: "🚚 Autre achat" },
+                { id: COM_BUTTONS.stock, label: "📦 Voir stock" },
+                { id: COM_BUTTONS.home, label: "🏪 Menu Commerce" },
+              ],
+            ),
+          ],
+        };
+      }
       op.awaitingField = "confirm";
       comCtx.pendingOp = op;
       return {
@@ -1526,6 +1730,33 @@ async function handlePendingOp(
     if (op.awaitingField === "category") {
       op.categoryName = sanitizeText(text, 60) || "Divers";
       op.description = op.description || op.categoryName;
+      if (ctx.profile?.fastConfirmMode) {
+        const res = await createExpense(userId, {
+          storeId: store.storeId,
+          amount: op.amount ?? 0,
+          categoryName: op.categoryName,
+          description: op.description,
+          paymentMethod: op.paymentMethod ?? "cash",
+          idempotencyKey: op.idempotencyKey,
+        });
+        comCtx.pendingOp = undefined;
+        return {
+          step: "com_home",
+          commerceContext: comCtx,
+          messages: [
+            btns(
+              `✅ *Dépense enregistrée !*\n• ${res.category.name} : *${formatMoney(res.expense.amount, store.currency)}*` +
+                (res.cashBalanceAfter !== null
+                  ? `\n💵 Solde : ${formatMoney(res.cashBalanceAfter, store.currency)}`
+                  : ""),
+              [
+                { id: COM_BUTTONS.expenses, label: "🧾 Autre dépense" },
+                { id: COM_BUTTONS.home, label: "🏪 Menu Commerce" },
+              ],
+            ),
+          ],
+        };
+      }
       op.awaitingField = "confirm";
       comCtx.pendingOp = op;
       return {
@@ -1588,6 +1819,28 @@ async function handlePendingOp(
         };
       }
       op.amount = amt;
+      if (ctx.profile?.fastConfirmMode) {
+        const res = await recordOwnerWithdrawal(userId, {
+          storeId: store.storeId,
+          amount: op.amount,
+          paymentMethod: op.paymentMethod ?? "cash",
+          reason: op.reason,
+        });
+        comCtx.pendingOp = undefined;
+        return {
+          step: "com_home",
+          commerceContext: comCtx,
+          messages: [
+            btns(
+              `✅ *Retrait enregistré :* ${formatMoney(res.amount, res.currency)}\n💵 Solde : *${formatMoney(res.balanceAfter, res.currency)}*`,
+              [
+                { id: COM_BUTTONS.cash, label: "💵 Voir caisse" },
+                { id: COM_BUTTONS.home, label: "🏪 Menu Commerce" },
+              ],
+            ),
+          ],
+        };
+      }
       op.awaitingField = "confirm";
       comCtx.pendingOp = op;
       return {
@@ -1660,6 +1913,29 @@ async function handlePendingOp(
         };
       }
       op.amount = amt;
+      if (ctx.profile?.fastConfirmMode) {
+        const res = await recordDebtPayment(userId, {
+          storeId: store.storeId,
+          customerId: op.customerId,
+          customerName: op.customerName,
+          amount: op.amount,
+          paymentMethod: op.paymentMethod ?? "cash",
+        });
+        comCtx.pendingOp = undefined;
+        return {
+          step: "com_home",
+          commerceContext: comCtx,
+          messages: [
+            btns(
+              `✅ *Paiement reçu (${res.customer.name})*\n• Reçu : *${formatMoney(res.paidAmount, res.currency)}*\n• Reste : *${formatMoney(res.remainingDebt, res.currency)}*`,
+              [
+                { id: COM_BUTTONS.debts, label: "👥 Dettes clients" },
+                { id: COM_BUTTONS.home, label: "🏪 Menu Commerce" },
+              ],
+            ),
+          ],
+        };
+      }
       op.awaitingField = "confirm";
       comCtx.pendingOp = op;
       return { step: "com_pending", commerceContext: comCtx, messages: [buildDebtRecap()] };
@@ -1755,6 +2031,26 @@ async function handlePendingOp(
         };
       }
       op.paymentMethod = m;
+      if (ctx.profile?.fastConfirmMode) {
+        const res = await paySupplierDebt(userId, {
+          storeId: store.storeId,
+          supplierId: op.supplierId,
+          supplierName: op.supplierName,
+          amount: op.amount ?? 0,
+          paymentMethod: m,
+        });
+        comCtx.pendingOp = undefined;
+        return {
+          step: "com_home",
+          commerceContext: comCtx,
+          messages: [
+            btns(
+              `✅ *Fournisseur payé (${res.supplier.name})*\n• Payé : *${formatMoney(res.paidAmount, store.currency)}*\n• Reste : *${formatMoney(res.remainingDebt, store.currency)}*`,
+              [{ id: COM_BUTTONS.home, label: "🏪 Menu Commerce" }],
+            ),
+          ],
+        };
+      }
       op.awaitingField = "confirm";
       comCtx.pendingOp = op;
       return { step: "com_pending", commerceContext: comCtx, messages: [buildSupRecap()] };
@@ -1849,6 +2145,26 @@ async function handlePendingOp(
         return { step: "com_pending", commerceContext: comCtx, messages: [txt("Quantité invalide ?")] };
       }
       op.quantity = qty;
+      if (ctx.profile?.fastConfirmMode && op.fromStoreId && op.toStoreId && op.productName) {
+        const res = await transferStock(userId, {
+          fromStoreId: op.fromStoreId,
+          toStoreId: op.toStoreId,
+          productName: op.productName,
+          quantity: op.quantity,
+          unit: op.unit,
+        });
+        comCtx.pendingOp = undefined;
+        return {
+          step: "com_home",
+          commerceContext: comCtx,
+          messages: [
+            btns(
+              `✅ *Transfert effectué !*\n• ${res.quantityInput} ${res.unitName} *${res.productName}*\n• *${res.fromStoreName}* → *${res.toStoreName}*\n• Reste : ${res.sourceRemainingBase}`,
+              [{ id: COM_BUTTONS.home, label: "🏪 Menu Commerce" }],
+            ),
+          ],
+        };
+      }
       op.awaitingField = "confirm";
       comCtx.pendingOp = op;
       return { step: "com_pending", commerceContext: comCtx, messages: [buildTransferRecap()] };
@@ -1969,6 +2285,40 @@ async function handlePendingOp(
   // ---- AJOUT PRODUIT ----
   if (op.kind === "add_product") {
     if (op.awaitingField === "name") {
+      const mQuickProd = text.trim().match(/^(.+?)\s+(\d+(?:[.,]\d+)?(?:\s*(?:k|mille))?)(?:\s+(\d+(?:[.,]\d+)?(?:\s*(?:k|mille))?))?(?:\s+(\d+(?:[.,]\d+)?))?$/i);
+      if (mQuickProd && mQuickProd[1].trim().length >= 2) {
+        const pName = sanitizeText(mQuickProd[1], 80);
+        const sellP = parseFrenchNumber(mQuickProd[2]);
+        const costP = mQuickProd[3] ? parseFrenchNumber(mQuickProd[3]) : null;
+        const initQ = mQuickProd[4] ? parseFrenchNumber(mQuickProd[4]) : null;
+        if (sellP !== null && sellP >= 0) {
+          const created = await createProduct(userId, {
+            storeId: store.storeId,
+            name: pName,
+            sellPrice: sellP,
+            costPrice: costP,
+            initialQuantity: initQ,
+            baseUnit: op.baseUnit ?? "pièce",
+          });
+          comCtx.pendingOp = undefined;
+          return {
+            step: "com_home",
+            commerceContext: comCtx,
+            messages: [
+              btns(
+                `✅ *Produit ajouté !*\n• *${created.name}* : ${formatMoney(created.sellPrice, store.currency)}` +
+                  (created.inventory?.quantityBase !== null && created.inventory?.quantityBase !== undefined
+                    ? ` · Stock : ${created.inventory.quantityBase} ${created.baseUnit}`
+                    : ""),
+                [
+                  { id: COM_BUTTONS.addProduct, label: "➕ Autre produit" },
+                  { id: COM_BUTTONS.home, label: "🏪 Menu Commerce" },
+                ],
+              ),
+            ],
+          };
+        }
+      }
       op.name = sanitizeText(text, 80);
       op.awaitingField = "sell_price";
       comCtx.pendingOp = op;
@@ -2380,7 +2730,9 @@ async function executeParsedIntent(
   ctx: UserCommerceContext,
   store: StoreMemberAccess,
   comCtx: CommerceSessionContext,
+  options?: { directMode?: boolean },
 ): Promise<CommerceDispatchOutput> {
+  const directMode = Boolean(options?.directMode);
   const { userId } = input;
 
   switch (parsed.intent) {
@@ -2474,7 +2826,7 @@ async function executeParsedIntent(
         discountAmount: parsed.discountAmount,
         idempotencyKey: randomUUID(),
       };
-      return resolvePendingSaleStep(pendingSale, store, ctx, comCtx);
+      return resolvePendingSaleStep(pendingSale, store, ctx, comCtx, { directComplete: directMode && payments.length > 0 });
     }
 
     case "create_purchase": {
@@ -2510,6 +2862,41 @@ async function executeParsedIntent(
         awaitingField: parsed.paymentMethod ? "confirm" : "payment_method",
         idempotencyKey: randomUUID(),
       };
+      if (ctx.profile?.fastConfirmMode || (directMode && parsed.items.every((it) => it.unitCost !== undefined))) {
+        const method = parsed.paymentMethod ?? "cash";
+        const created = await createPurchase(userId, {
+          storeId: store.storeId,
+          items: parsed.items.map((it) => ({
+            productName: it.productName,
+            quantity: it.quantity,
+            unit: it.unit,
+            unitCost: it.unitCost ?? 0,
+          })),
+          supplierName: parsed.supplierName,
+          transportFee: parsed.transportFee,
+          paymentMethod: method,
+          paidAmount: parsed.paidAmount,
+          idempotencyKey: comCtx.pendingOp.idempotencyKey,
+        });
+        comCtx.pendingOp = undefined;
+        return {
+          step: "com_home",
+          commerceContext: comCtx,
+          messages: [
+            btns(
+              `✅ *Achat enregistré !* (${created.purchaseNumber})\n` +
+                `• ${first.quantity} ${first.unit} × *${first.productName}*\n` +
+                `💰 Total : *${formatMoney(created.totalAmount, store.currency)}* (${friendlyMethodLabel(method)})` +
+                (created.debtAmount > 0 ? `\n📝 Dette : *${formatMoney(created.debtAmount, store.currency)}*` : ""),
+              [
+                { id: COM_BUTTONS.purchases, label: "🚚 Autre achat" },
+                { id: COM_BUTTONS.stock, label: "📦 Voir stock" },
+                { id: COM_BUTTONS.home, label: "🏪 Menu Commerce" },
+              ],
+            ),
+          ],
+        };
+      }
       if (parsed.paymentMethod) {
         const total = roundMoney(
           parsed.items.reduce((a, b) => a + b.quantity * (b.unitCost ?? 0), 0) + (parsed.transportFee ?? 0),
@@ -2576,6 +2963,34 @@ async function executeParsedIntent(
           messages: [txt("Quel motif ? *(Transport, Loyer)*")],
         };
       }
+      if (ctx.profile?.fastConfirmMode || directMode) {
+        const res = await createExpense(userId, {
+          storeId: store.storeId,
+          amount: pending.amount ?? 0,
+          categoryName: pending.categoryName,
+          description: pending.description,
+          paymentMethod: pending.paymentMethod ?? "cash",
+          idempotencyKey: pending.idempotencyKey,
+        });
+        comCtx.pendingOp = undefined;
+        return {
+          step: "com_home",
+          commerceContext: comCtx,
+          messages: [
+            btns(
+              `✅ *Dépense enregistrée !*\n• ${res.category.name} : *${formatMoney(res.expense.amount, store.currency)}*` +
+                (res.cashBalanceAfter !== null
+                  ? `\n💵 Solde : ${formatMoney(res.cashBalanceAfter, store.currency)}`
+                  : ""),
+              [
+                { id: COM_BUTTONS.expenses, label: "🧾 Autre dépense" },
+                { id: COM_BUTTONS.cash, label: "💵 Voir caisse" },
+                { id: COM_BUTTONS.home, label: "🏪 Menu Commerce" },
+              ],
+            ),
+          ],
+        };
+      }
       return {
         step: "com_pending",
         commerceContext: comCtx,
@@ -2610,6 +3025,28 @@ async function executeParsedIntent(
           step: "com_pending",
           commerceContext: comCtx,
           messages: [txt("Montant du retrait personnel ?")],
+        };
+      }
+      if (ctx.profile?.fastConfirmMode || directMode) {
+        const res = await recordOwnerWithdrawal(userId, {
+          storeId: store.storeId,
+          amount: pending.amount ?? 0,
+          paymentMethod: pending.paymentMethod ?? "cash",
+          reason: pending.reason,
+        });
+        comCtx.pendingOp = undefined;
+        return {
+          step: "com_home",
+          commerceContext: comCtx,
+          messages: [
+            btns(
+              `✅ *Retrait enregistré :* ${formatMoney(res.amount, res.currency)}\n💵 Solde : *${formatMoney(res.balanceAfter, res.currency)}*`,
+              [
+                { id: COM_BUTTONS.cash, label: "💵 Voir caisse" },
+                { id: COM_BUTTONS.home, label: "🏪 Menu Commerce" },
+              ],
+            ),
+          ],
         };
       }
       return {
@@ -2655,6 +3092,28 @@ async function executeParsedIntent(
           messages: [txt(`Montant payé par *${pending.customerName}* ?`)],
         };
       }
+      if (ctx.profile?.fastConfirmMode || directMode) {
+        const res = await recordDebtPayment(userId, {
+          storeId: store.storeId,
+          customerName: pending.customerName,
+          amount: pending.amount ?? 0,
+          paymentMethod: pending.paymentMethod ?? "cash",
+        });
+        comCtx.pendingOp = undefined;
+        return {
+          step: "com_home",
+          commerceContext: comCtx,
+          messages: [
+            btns(
+              `✅ *Paiement reçu (${res.customer.name})*\n• Reçu : *${formatMoney(res.paidAmount, res.currency)}*\n• Reste : *${formatMoney(res.remainingDebt, res.currency)}*`,
+              [
+                { id: COM_BUTTONS.debts, label: "👥 Dettes clients" },
+                { id: COM_BUTTONS.home, label: "🏪 Menu Commerce" },
+              ],
+            ),
+          ],
+        };
+      }
       return {
         step: "com_pending",
         commerceContext: comCtx,
@@ -2697,19 +3156,56 @@ async function executeParsedIntent(
             deaccentLower(s.storeName).includes(deaccentLower(parsed.fromStoreName!)),
           )
         : store;
+      const others = ctx.accessibleStores.filter((s) => s.storeId !== (fromMatch?.storeId ?? store.storeId));
       const toMatch = parsed.toStoreName
         ? ctx.accessibleStores.find((s) =>
             deaccentLower(s.storeName).includes(deaccentLower(parsed.toStoreName!)),
           )
-        : undefined;
+        : others.length === 1
+          ? others[0]
+          : undefined;
 
       if (!fromMatch || !toMatch || !parsed.productName || !parsed.quantity) {
+        comCtx.pendingOp = {
+          kind: "transfer",
+          fromStoreId: fromMatch?.storeId ?? store.storeId,
+          toStoreId: toMatch?.storeId,
+          productName: parsed.productName,
+          quantity: parsed.quantity,
+          unit: parsed.unit ?? "pièce",
+          awaitingField: !toMatch ? "to_store" : !parsed.productName ? "product" : "quantity",
+        };
+        return {
+          step: "com_pending",
+          commerceContext: comCtx,
+          messages: [
+            txt(
+              !toMatch
+                ? "Vers quelle boutique transférer ?"
+                : !parsed.productName
+                  ? "Quel produit transférer ?"
+                  : `Quelle quantité de *${parsed.productName}* ?`,
+            ),
+          ],
+        };
+      }
+
+      if (ctx.profile?.fastConfirmMode || directMode) {
+        const res = await transferStock(userId, {
+          fromStoreId: fromMatch.storeId,
+          toStoreId: toMatch.storeId,
+          productName: parsed.productName,
+          quantity: parsed.quantity,
+          unit: parsed.unit ?? "pièce",
+        });
+        comCtx.pendingOp = undefined;
         return {
           step: "com_home",
           commerceContext: comCtx,
           messages: [
-            txt(
-              "Pour transférer du stock, précisez le produit, la quantité, la boutique d'origine et la boutique de destination.\nExemple : *« Transfère 10 cartons de lait d'Akwa vers Bonabéri »*",
+            btns(
+              `✅ *Transfert effectué !*\n• ${res.quantityInput} ${res.unitName} *${res.productName}*\n• *${res.fromStoreName}* → *${res.toStoreName}*\n• Reste : ${res.sourceRemainingBase}`,
+              [{ id: COM_BUTTONS.home, label: "🏪 Menu Commerce" }],
             ),
           ],
         };
@@ -2734,6 +3230,171 @@ async function executeParsedIntent(
               { id: COM_BUTTONS.confirm, label: "✅ Confirmer" },
               { id: COM_BUTTONS.cancel, label: "❌ Annuler" },
             ],
+          ),
+        ],
+      };
+    }
+
+    case "add_stock": {
+      if (!store.permissions.canManagePurchases && !store.permissions.canAdjustStock) {
+        throw new CommerceError(403, "FORBIDDEN", "Accès réservé au responsable ou propriétaire.");
+      }
+      const lines: string[] = [];
+      for (const it of parsed.items) {
+        const existing = await findProductFuzzy(db, store.storeId, it.productName);
+        if (existing) {
+          const factor = await resolveUnitFactor(db, existing.id, existing.baseUnit, it.unit);
+          const deltaBase = Math.round(it.quantity * factor.factorToBase * 10000) / 10000;
+          const adj = await adjustInventory(userId, {
+            storeId: store.storeId,
+            productId: existing.id,
+            deltaBase,
+            reason: "Entrée de stock",
+          });
+          comCtx.lastStockMove = {
+            productId: existing.id,
+            productName: existing.name,
+            deltaBase: adj.delta,
+            unit: existing.baseUnit,
+          };
+          lines.push(
+            `• *${existing.name}* : +${deltaBase} ${existing.baseUnit} → Stock *${adj.afterQty}*`,
+          );
+        } else {
+          const cleanName = it.productName.charAt(0).toUpperCase() + it.productName.slice(1);
+          const created = await createProduct(userId, {
+            storeId: store.storeId,
+            name: cleanName,
+            sellPrice: it.unitCost ? Math.round(it.unitCost * 1.25) : 0,
+            costPrice: it.unitCost ?? null,
+            initialQuantity: it.quantity,
+            baseUnit: it.unit || "pièce",
+          });
+          comCtx.lastStockMove = {
+            productId: created.id,
+            productName: created.name,
+            deltaBase: it.quantity,
+            unit: created.baseUnit,
+          };
+          lines.push(
+            `• *${created.name}* (nouveau) : *${it.quantity} ${created.baseUnit}*`,
+          );
+        }
+      }
+      return {
+        step: "com_home",
+        commerceContext: comCtx,
+        messages: [
+          btns(`✅ *Stock ajouté !*\n${lines.join("\n")}`, [
+            { id: COM_BUTTONS.stockIn, label: "📥 Autre entrée" },
+            { id: COM_BUTTONS.undoLastMove, label: "↩️ Annuler" },
+            { id: COM_BUTTONS.home, label: "🏪 Menu Commerce" },
+          ]),
+        ],
+      };
+    }
+
+    case "adjust_stock": {
+      if (!store.permissions.canAdjustStock) {
+        throw new CommerceError(403, "FORBIDDEN", "Ajustement réservé au responsable ou propriétaire.");
+      }
+      const existing = await findProductFuzzy(db, store.storeId, parsed.productName);
+      if (!existing) {
+        comCtx.pendingOp = {
+          kind: "adjust_stock",
+          storeId: store.storeId,
+          newQuantity: parsed.quantity,
+          reason: parsed.reason ?? "Inventaire physique",
+          awaitingField: "product",
+        };
+        return {
+          step: "com_pending",
+          commerceContext: comCtx,
+          messages: [txt(`Produit introuvable : *${parsed.productName}*. Nom exact ?`)],
+        };
+      }
+      const factor = await resolveUnitFactor(db, existing.id, existing.baseUnit, parsed.unit);
+      const qtyBase = Math.round(parsed.quantity * factor.factorToBase * 10000) / 10000;
+      const reason =
+        parsed.reason || (parsed.mode === "remove" ? "Casse / Perte" : "Inventaire physique");
+      const res = await adjustInventory(userId, {
+        storeId: store.storeId,
+        productId: existing.id,
+        ...(parsed.mode === "set"
+          ? { newQuantityBase: qtyBase }
+          : { deltaBase: parsed.mode === "remove" ? -qtyBase : qtyBase }),
+        reason,
+      });
+      comCtx.lastStockMove = {
+        productId: existing.id,
+        productName: existing.name,
+        deltaBase: res.delta,
+        unit: existing.baseUnit,
+      };
+      return {
+        step: "com_home",
+        commerceContext: comCtx,
+        messages: [
+          btns(
+            `✅ *Stock mis à jour !*\n• *${res.product.name}* : *${res.afterQty} ${res.product.baseUnit}* (${res.delta >= 0 ? `+${res.delta}` : res.delta})\n• Motif : ${reason}`,
+            [
+              { id: COM_BUTTONS.undoLastMove, label: "↩️ Annuler" },
+              { id: COM_BUTTONS.stock, label: "📦 Voir stock" },
+              { id: COM_BUTTONS.home, label: "🏪 Menu Commerce" },
+            ],
+          ),
+        ],
+      };
+    }
+
+    case "open_cash": {
+      const opened = await openCashSession(userId, {
+        storeId: store.storeId,
+        registerType: "cash",
+      });
+      return {
+        step: "com_home",
+        commerceContext: comCtx,
+        messages: [
+          btns(
+            `🔓 *Caisse ouverte* (${formatMoney(opened.session.openingBalance, store.currency)})`,
+            [
+              { id: COM_BUTTONS.closeCash, label: "🔒 Fermer caisse" },
+              { id: COM_BUTTONS.home, label: "🏪 Menu Commerce" },
+            ],
+          ),
+        ],
+      };
+    }
+
+    case "close_cash": {
+      if (parsed.physicalBalance === undefined) {
+        comCtx.pendingOp = { kind: "close_cash", storeId: store.storeId, awaitingField: "physical_balance" };
+        return {
+          step: "com_pending",
+          commerceContext: comCtx,
+          messages: [txt("Espèces comptées en caisse ?")],
+        };
+      }
+      const res = await closeCashSession(userId, {
+        storeId: store.storeId,
+        registerType: "cash",
+        physicalBalance: parsed.physicalBalance,
+        note: "Fermeture via WhatsApp",
+      });
+      const ecartLine =
+        Math.abs(res.discrepancy) < 0.01
+          ? "✅ Aucun écart."
+          : res.discrepancy < 0
+            ? `⚠️ Manquant : -${formatMoney(Math.abs(res.discrepancy), store.currency)}`
+            : `ℹ️ Excédent : +${formatMoney(res.discrepancy, store.currency)}`;
+      return {
+        step: "com_home",
+        commerceContext: comCtx,
+        messages: [
+          btns(
+            `🔒 *Caisse fermée*\n• Théorique : ${formatMoney(res.theoreticalBalance, store.currency)}\n• Compté : ${formatMoney(res.physicalBalance, store.currency)}\n${ecartLine}`,
+            [{ id: COM_BUTTONS.home, label: "🏪 Menu Commerce" }],
           ),
         ],
       };
@@ -2773,6 +3434,9 @@ async function executeParsedIntent(
           commerceContext: comCtx,
           messages: [
             btns(`Aucun produit dans *${store.storeName}* pour le moment.`, [
+              ...(store.permissions.canManagePurchases || store.permissions.canAdjustStock
+                ? [{ id: COM_BUTTONS.stockIn, label: "📥 Entrée stock" }]
+                : []),
               ...(store.permissions.canEditPrices
                 ? [{ id: COM_BUTTONS.addProduct, label: "➕ Ajouter produit" }]
                 : []),
@@ -2793,8 +3457,8 @@ async function executeParsedIntent(
         commerceContext: comCtx,
         messages: [
           btns(`📦 *Stock — ${store.storeName}* (${products.length} produits)\n\n${lines.join("\n")}`, [
-            ...(store.permissions.canEditPrices
-              ? [{ id: COM_BUTTONS.addProduct, label: "➕ Ajouter produit" }]
+            ...(store.permissions.canManagePurchases || store.permissions.canAdjustStock
+              ? [{ id: COM_BUTTONS.stockIn, label: "📥 Entrée stock" }]
               : []),
             ...(store.permissions.canAdjustStock
               ? [{ id: COM_BUTTONS.adjustStock, label: "📋 Inventaire" }]
@@ -3303,6 +3967,9 @@ async function executeParsedIntent(
     }
 
     case "supplier_payment": {
+      if (!store.permissions.canManagePurchases) {
+        throw new CommerceError(403, "FORBIDDEN", "Accès réservé au responsable ou propriétaire.");
+      }
       if (parsed.amount && parsed.amount > 0) {
         const res = await paySupplierDebt(userId, {
           storeId: store.storeId,
@@ -3315,17 +3982,24 @@ async function executeParsedIntent(
           commerceContext: comCtx,
           messages: [
             btns(
-              `✅ Règlement fournisseur enregistré (*${res.supplier.name}*) : *${formatMoney(res.paidAmount, store.currency)}*.\nDette restante : *${formatMoney(res.remainingDebt, store.currency)}*.`,
+              `✅ *Fournisseur payé (${res.supplier.name})* : *${formatMoney(res.paidAmount, store.currency)}*\n• Reste : *${formatMoney(res.remainingDebt, store.currency)}*`,
               [{ id: COM_BUTTONS.home, label: "🏪 Menu Commerce" }],
             ),
           ],
         };
       }
+      comCtx.pendingOp = {
+        kind: "supplier_payment",
+        storeId: store.storeId,
+        supplierName: parsed.supplierName,
+        paymentMethod: parsed.paymentMethod,
+        awaitingField: parsed.supplierName ? "amount" : "supplier_name",
+      };
       return {
-        step: "com_home",
+        step: "com_pending",
         commerceContext: comCtx,
         messages: [
-          txt("Précisez le nom du fournisseur et le montant réglé (ex : *J'ai payé 50 000 à Fournisseur Alpha*)."),
+          txt(parsed.supplierName ? `Montant payé à *${parsed.supplierName}* ?` : "Quel fournisseur payer ?"),
         ],
       };
     }
@@ -3358,7 +4032,7 @@ async function executeParsedIntent(
 }
 
 function parseGuidedEntryInput(
-  guided: "sale" | "purchase" | "expense",
+  guided: "sale" | "purchase" | "expense" | "stock_in",
   text: string,
 ): ParsedCommerceIntent | null {
   const clean = text.trim();
@@ -3413,17 +4087,38 @@ function parseGuidedEntryInput(
     };
   }
 
-  // Sale or purchase: « 2 Savon Luxe 750 » | « 2 Savon Luxe » | « Savon Luxe »
+  const extractUnitAndProduct = (rawName: string): { unit: string; productName: string } => {
+    const mU = rawName.match(
+      /^(sacs?|cartons?|bouteilles?|paquets?|pieces?|pièces?|unites?|unités?|kg|kilos?|kilogrammes?|litres?|boites?|boîtes?|bidons?|casiers?|douzaines?|palettes?|plats?|verres?)\s+(?:de\s+|d')?(.+)$/i,
+    );
+    if (mU) {
+      return {
+        unit: sanitizeText(mU[1].replace(/s$/i, ""), 20) || "pièce",
+        productName: sanitizeText(mU[2], 80),
+      };
+    }
+    return { unit: "pièce", productName: sanitizeText(rawName, 80) };
+  };
+
+  // Sale, purchase or stock_in: « 2 Savon Luxe 750 » | « 20 sacs de riz » | « Savon Luxe »
   const mFull = clean.match(/^(\d+(?:[.,]\d+)?)\s+(.+?)\s+(\d[\d\s.,]*(?:mille|k)?)$/i);
   if (mFull) {
     const qty = parseFrenchNumber(mFull[1]) ?? 1;
-    const productName = sanitizeText(mFull[2], 80);
+    const { unit, productName } = extractUnitAndProduct(mFull[2]);
     const price = parseFrenchNumber(mFull[3]) ?? undefined;
     if (productName) {
+      if (guided === "stock_in") {
+        return {
+          intent: "add_stock",
+          items: [{ productName, quantity: qty, unit, unitCost: price }],
+          confidence: 0.92,
+          source: "deterministic",
+        };
+      }
       if (guided === "sale") {
         return {
           intent: "create_sale",
-          items: [{ productName, quantity: qty, unit: "pièce", unitPrice: price }],
+          items: [{ productName, quantity: qty, unit, unitPrice: price }],
           payments: [],
           confidence: 0.9,
           source: "deterministic",
@@ -3431,7 +4126,7 @@ function parseGuidedEntryInput(
       }
       return {
         intent: "create_purchase",
-        items: [{ productName, quantity: qty, unit: "pièce", unitCost: price }],
+        items: [{ productName, quantity: qty, unit, unitCost: price }],
         confidence: 0.9,
         source: "deterministic",
       };
@@ -3440,12 +4135,20 @@ function parseGuidedEntryInput(
   const mQty = clean.match(/^(\d+(?:[.,]\d+)?)\s+(.+)$/i);
   if (mQty) {
     const qty = parseFrenchNumber(mQty[1]) ?? 1;
-    const productName = sanitizeText(mQty[2], 80);
+    const { unit, productName } = extractUnitAndProduct(mQty[2]);
     if (productName) {
+      if (guided === "stock_in") {
+        return {
+          intent: "add_stock",
+          items: [{ productName, quantity: qty, unit }],
+          confidence: 0.92,
+          source: "deterministic",
+        };
+      }
       if (guided === "sale") {
         return {
           intent: "create_sale",
-          items: [{ productName, quantity: qty, unit: "pièce" }],
+          items: [{ productName, quantity: qty, unit }],
           payments: [],
           confidence: 0.9,
           source: "deterministic",
@@ -3453,7 +4156,7 @@ function parseGuidedEntryInput(
       }
       return {
         intent: "create_purchase",
-        items: [{ productName, quantity: qty, unit: "pièce" }],
+        items: [{ productName, quantity: qty, unit }],
         confidence: 0.9,
         source: "deterministic",
       };
@@ -3673,6 +4376,15 @@ function resolveCommerceActionByText(
     paypal: COM_BUTTONS.subPayPal,
     "un par un": COM_BUTTONS.catChat,
     "liste photo": COM_BUTTONS.catImport,
+    "entree stock": COM_BUTTONS.stockIn,
+    "entree de stock": COM_BUTTONS.stockIn,
+    "autre entree": COM_BUTTONS.stockIn,
+    "ajouter stock": COM_BUTTONS.stockIn,
+    "autre achat": COM_BUTTONS.purchases,
+    "autre depense": COM_BUTTONS.expenses,
+    "voir caisse": COM_BUTTONS.cash,
+    "nouveau produit": COM_BUTTONS.addProduct,
+    "annuler": COM_BUTTONS.undoLastMove,
   };
 
   if (bare in labelMap) return labelMap[bare];
@@ -3894,6 +4606,60 @@ export async function handleCommerceMessage(
         step: "com_pending",
         commerceContext: comCtx,
         messages: [txt("Nom du nouveau produit ?")],
+      };
+    }
+
+    if (action === COM_BUTTONS.stockIn) {
+      if (!store.permissions.canManagePurchases && !store.permissions.canAdjustStock) {
+        throw new CommerceError(403, "FORBIDDEN", "Accès réservé au responsable ou propriétaire.");
+      }
+      comCtx.guidedEntry = "stock_in";
+      return {
+        step: "com_home",
+        commerceContext: comCtx,
+        messages: [
+          btns("📥 *Entrée stock* : produit, quantité ?", [
+            { id: COM_BUTTONS.addProduct, label: "➕ Nouveau produit" },
+            { id: COM_BUTTONS.home, label: "🏪 Menu Commerce" },
+          ]),
+        ],
+      };
+    }
+
+    if (action === COM_BUTTONS.undoLastMove) {
+      if (comCtx.lastStockMove) {
+        const mv = comCtx.lastStockMove;
+        const adj = await adjustInventory(input.userId, {
+          storeId: store.storeId,
+          productId: mv.productId,
+          deltaBase: -mv.deltaBase,
+          reason: "Annulation dernier mouvement",
+        });
+        comCtx.lastStockMove = undefined;
+        return {
+          step: "com_home",
+          commerceContext: comCtx,
+          messages: [
+            btns(
+              `↩️ *Mouvement annulé !*\n• *${mv.productName}* : stock rétabli à *${adj.afterQty} ${mv.unit}*`,
+              [{ id: COM_BUTTONS.home, label: "🏪 Menu Commerce" }],
+            ),
+          ],
+        };
+      }
+      if (comCtx.lastConfirmedSaleId) {
+        return executeParsedIntent(
+          { intent: "cancel_last_sale", confidence: 1, source: "deterministic" },
+          input,
+          ctx,
+          store,
+          comCtx,
+        );
+      }
+      return {
+        step: "com_home",
+        commerceContext: comCtx,
+        messages: [btns("Rien à annuler.", [{ id: COM_BUTTONS.home, label: "🏪 Menu Commerce" }])],
       };
     }
 
@@ -4402,7 +5168,7 @@ export async function handleCommerceMessage(
         return handleCommerceMessage({ ...input, action: COM_BUTTONS.sub });
       }
 
-      return await executeParsedIntent(parsed, input, ctx, store, comCtx);
+      return await executeParsedIntent(parsed, input, ctx, store, comCtx, { directMode: !guided });
     }
 
     return { step: "com_home", commerceContext: comCtx, messages: formatCommerceMenu(ctx) };

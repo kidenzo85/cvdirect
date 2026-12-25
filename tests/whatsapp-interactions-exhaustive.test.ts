@@ -583,5 +583,15 @@ describe("WhatsApp Interactions Exhaustive Suite", () => {
     await send("Distribution");
     const rBiz = await send("Yaoundé");
     assert.match(joinedText(rBiz.messages), /Depot Express/i);
+
+    // Switch back to first store & test 1-click COM_BUTTONS.stockIn + undoLastMove
+    await send("", COM_BUTTONS.switchStore);
+    await send("1");
+    await send("", COM_BUTTONS.stockIn);
+    const rStkIn = await send("15 pièces Savon Luxe");
+    assert.equal(rStkIn.step, "com_home");
+    assert.match(joinedText(rStkIn.messages), /Stock ajouté/i);
+    const rStkUndo = await send("", COM_BUTTONS.undoLastMove);
+    assert.match(joinedText(rStkUndo.messages), /Mouvement annulé/i);
   });
 });

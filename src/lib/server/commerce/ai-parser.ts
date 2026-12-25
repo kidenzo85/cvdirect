@@ -100,6 +100,8 @@ export async function saveCommerceAiConfig(patch: Partial<ComAiConfig>): Promise
 
 export type ParsedCommerceIntent =
   | { intent: "show_commerce_menu"; confidence: number; source: "deterministic" | "ai" }
+  | { intent: "open_cash"; confidence: number; source: "deterministic" | "ai" }
+  | { intent: "close_cash"; physicalBalance?: number; confidence: number; source: "deterministic" | "ai" }
   | { intent: "switch_store"; targetStoreName?: string; confidence: number; source: "deterministic" | "ai" }
   | { intent: "manage_subscription"; confidence: number; source: "deterministic" | "ai" }
   | {
@@ -191,6 +193,28 @@ export type ParsedCommerceIntent =
       unit?: string;
       fromStoreName?: string;
       toStoreName?: string;
+    }
+  | {
+      intent: "add_stock";
+      confidence: number;
+      source: "deterministic" | "ai";
+      items: Array<{
+        productName: string;
+        quantity: number;
+        unit: string;
+        unitCost?: number;
+      }>;
+    }
+  | {
+      intent: "adjust_stock";
+      confidence: number;
+      source: "deterministic" | "ai";
+      productName: string;
+      quantity: number;
+      unit?: string;
+      /** set = nouveau stock constaté · remove = casse/perte · add = surplus */
+      mode: "set" | "remove" | "add";
+      reason?: string;
     }
   | {
       intent: "query_stock";
@@ -293,7 +317,7 @@ function parseSingleItemClause(clause: string): {
 } | null {
   const flat = deaccentLower(clause)
     .replace(
-      /\b(?:je viens de vendre|viens de vendre|vient de vendre|on vient de vendre|on a vendu|nous avons vendu|je vends|j'ai vendu|jai vendu|vendu|vente de|le client a pris|je viens d'acheter|viens d'acheter|je viens d achete|j'ai achete|jai achete|achete|approvisionnement|stock recu)\b/g,
+      /\b(?:je viens de vendre|viens de vendre|vient de vendre|on vient de vendre|on a vendu|nous avons vendu|je vends|j'ai vendu|jai vendu|vendu|vente de|le client a pris|je viens d'acheter|viens d'acheter|je viens d achete|j'ai achete|jai achete|achete|approvisionnement|stock recu|achat de|achat|vente|entree de stock|entree en stock|entree stock|entree|rajoute|ajoute|ajouter|rentre|rentrer|j'ai recu|jai recu|recu|recus|reception de|reception|livraison de|livraison|(?:au|en|dans le) stock)\b/g,
       " ",
     )
     .replace(/\b(?:chacun|chaque|l'unite|la piece|le sac|le carton|la bouteille|fcfa|xaf|francs?|cfa|f)\b/g, " ")
@@ -302,7 +326,7 @@ function parseSingleItemClause(clause: string): {
 
   // Pattern : "<qty> [<unit> de] <product> [a <price>]"
   const re = new RegExp(
-    `^(${NUMBER_WORD_REGEX})\\s+(?:(sacs?|cartons?|bouteilles?|paquets?|pieces?|unites?|kg|kilos?|kilogrammes?|litres?|boites?|bidons?|casiers?|douzaines?|palettes?|plats?|verres?)\\s+(?:de\\s+|d')?)?(.+?)(?:\\s+(?:a|au prix de|pour)\\s+(${NUMBER_WORD_REGEX}))?$`,
+    `^(${NUMBER_WORD_REGEX})\\s+(?:(sacs?|cartons?|bouteilles?|paquets?|pieces?|unites?|kg|kilos?|kilogrammes?|litres?|boites?|bidons?|casiers?|douzaines?|palettes?|plats?|verres?)\\s+(?:de\\s+|d')?)?(.+?)(?:\\s+(?:a|au prix de|pour|x|@)\\s+(${NUMBER_WORD_REGEX})|\\s+(\\d+(?:[.,]\\d+)?(?:\\s*(?:k|mille))?))?$`,
     "i",
   );
   const m = flat.match(re);
@@ -315,10 +339,126 @@ function parseSingleItemClause(clause: string): {
   let productName = m[3].replace(/\b(?:chez|avec|et|le|la|les|du|des|un|une)\s*$/g, "").trim();
   // Retirer trailing "chez mon fournisseur..."
   productName = productName.replace(/\bchez\s+.+$/i, "").trim();
-  const unitPrice = m[4] ? parseFrenchNumber(m[4]) ?? undefined : undefined;
+  const rawPrice = m[4] ?? m[5];
+  const unitPrice = rawPrice ? parseFrenchNumber(rawPrice) ?? undefined : undefined;
 
   if (!productName || productName.length < 2) return null;
   return { quantity: qty, unit, productName, unitPrice };
+}
+
+const UNIT_WORDS_RE =
+  "(?:sacs?|cartons?|bouteilles?|paquets?|pieces?|unites?|kg|kilos?|kilogrammes?|litres?|boites?|bidons?|casiers?|douzaines?|palettes?|plats?|verres?)";
+
+/**
+ * Détection déterministe (hors-ligne) des saisies de stock en une phrase :
+ *  - entrée : « entrée stock 20 sacs de riz », « ajoute 50 savons au stock », « reçu 10 cartons de lait »
+ *  - inventaire : « il reste 12 savons », « inventaire savon 12 », « stock savon = 12 »
+ *  - casse / perte : « j'ai cassé 2 huiles », « perte 3 savons »
+ */
+function tryParseStockMessage(text: string, flat: string): ParsedCommerceIntent | null {
+  if (flat.includes("?") || flat.includes("combien")) return null;
+  const MONEY_RE = /\b(?:fcfa|xaf|francs?|cfa)\b/;
+
+  // ---- Casse / perte ----
+  const removeMatch = flat.match(
+    new RegExp(
+      `^(?:j'ai\\s+|jai\\s+|on a\\s+|nous avons\\s+)?(?:casse|perdu|perte(?:\\s+de)?|jete|abime|vole|avarie|periment|perime)\\s*:?\\s+(${NUMBER_WORD_REGEX})\\s+(?:(${UNIT_WORDS_RE})\\s+(?:de\\s+|d')?)?(.+)$`,
+    ),
+  );
+  if (removeMatch && !MONEY_RE.test(flat)) {
+    const qty = parseFrenchNumber(removeMatch[1]);
+    const product = removeMatch[3].replace(/\b(?:aujourd'?hui|ce matin|hier)\b/g, "").trim();
+    if (qty !== null && qty > 0 && product.length >= 2) {
+      return {
+        intent: "adjust_stock",
+        productName: product,
+        quantity: qty,
+        unit: removeMatch[2] ? normalizeUnitName(removeMatch[2]) : undefined,
+        mode: "remove",
+        reason: "Casse / Perte",
+        confidence: 0.93,
+        source: "deterministic",
+      };
+    }
+  }
+
+  // ---- Inventaire (nouveau stock constaté) ----
+  const setA = flat.match(
+    new RegExp(
+      `^(?:il\\s+(?:ne\\s+)?(?:me\\s+)?reste|il\\s+y\\s+a\\s+encore|inventaire|comptage|j'ai\\s+compte)\\s*:?\\s+(${NUMBER_WORD_REGEX})\\s+(?:(${UNIT_WORDS_RE})\\s+(?:de\\s+|d')?)?(.+)$`,
+    ),
+  );
+  if (setA && !MONEY_RE.test(flat)) {
+    const qty = parseFrenchNumber(setA[1]);
+    const product = setA[3].replace(/\b(?:en stock|au stock|dans le stock|maintenant)\b/g, "").trim();
+    if (qty !== null && qty >= 0 && product.length >= 2) {
+      return {
+        intent: "adjust_stock",
+        productName: product,
+        quantity: qty,
+        unit: setA[2] ? normalizeUnitName(setA[2]) : undefined,
+        mode: "set",
+        reason: "Inventaire physique",
+        confidence: 0.93,
+        source: "deterministic",
+      };
+    }
+  }
+  const setB = flat.match(
+    new RegExp(
+      `^(?:inventaire|comptage|stock(?:\\s+reel)?)\\s+(?:de\\s+|du\\s+|des\\s+)?([a-z][a-z0-9\\s'-]{1,40}?)\\s*(?:=|:|est de|egale?|a)?\\s*(${NUMBER_WORD_REGEX})$`,
+    ),
+  );
+  if (setB && !MONEY_RE.test(flat)) {
+    const qty = parseFrenchNumber(setB[2]);
+    const product = setB[1].trim();
+    if (qty !== null && qty >= 0 && product.length >= 2) {
+      return {
+        intent: "adjust_stock",
+        productName: product,
+        quantity: qty,
+        mode: "set",
+        reason: "Inventaire physique",
+        confidence: 0.92,
+        source: "deterministic",
+      };
+    }
+  }
+
+  // ---- Entrée de stock (sans caisse) ----
+  const inMatch = flat.match(
+    /^(?:j'ai\s+|jai\s+|on a\s+|je viens de\s+)?(entree(?:\s+en|\s+de)?\s+stock|entree|ajoute(?:r)?|rajoute(?:r)?|rentre(?:r)?|stock\s+recu|recu|recus|recois|reception(?:\s+de)?|livraison(?:\s+de)?)\s*:?\s+(.+)$/,
+  );
+  if (inMatch) {
+    const verb = inMatch[1];
+    const rest = inMatch[2];
+    const startsWithQty = new RegExp(`^${NUMBER_WORD_REGEX}\\s+\\S`).test(rest);
+    const weakVerb = /^(?:recu|recus|recois|reception|livraison|stock\s+recu)/.test(verb);
+    const hasStockEvidence = new RegExp(UNIT_WORDS_RE).test(rest) || /\bstock\b/.test(flat) || /\bstock\b/.test(verb);
+    if (startsWithQty && (!weakVerb || (hasStockEvidence && !MONEY_RE.test(flat))) && !/\bvendeur|employe|boutique\b/.test(rest)) {
+      const clauses = rest
+        .replace(/\b(?:au|en|dans le|dans mon)\s+stock\b/g, " ")
+        .split(/\s*(?:,|\bet\b)\s*/)
+        .map((c) => c.trim())
+        .filter(Boolean);
+      const items: Array<{ productName: string; quantity: number; unit: string; unitCost?: number }> = [];
+      for (const clause of clauses) {
+        const it = parseSingleItemClause(clause);
+        if (it) {
+          items.push({
+            productName: it.productName,
+            quantity: it.quantity,
+            unit: it.unit,
+            unitCost: it.unitPrice,
+          });
+        }
+      }
+      if (items.length > 0) {
+        return { intent: "add_stock", items, confidence: 0.93, source: "deterministic" };
+      }
+    }
+  }
+  return null;
 }
 
 export function tryDeterministicParse(rawText: string): ParsedCommerceIntent | null {
@@ -420,6 +560,18 @@ export function tryDeterministicParse(rawText: string): ParsedCommerceIntent | n
     return { intent: "cancel_last_sale", confidence: 0.96, source: "deterministic" };
   }
 
+  if (flat === "ouvrir caisse" || flat === "ouvrir la caisse" || flat === "ouverture caisse" || flat === "ouvre la caisse") {
+    return { intent: "open_cash", confidence: 0.96, source: "deterministic" };
+  }
+
+  const closeCashMatch = flat.match(
+    new RegExp(`^(?:fermer|cloturer|cloture|ferme)\s+(?:la\s+)?caisse(?:\s+(?:avec\s+|a\s+)?(${NUMBER_WORD_REGEX}))?`),
+  );
+  if (closeCashMatch) {
+    const physicalBalance = closeCashMatch[1] ? parseFrenchNumber(closeCashMatch[1]) ?? undefined : undefined;
+    return { intent: "close_cash", physicalBalance, confidence: 0.95, source: "deterministic" };
+  }
+
   // ---- 2. Multi-opérations dans un même message ----
   const splitParts = text.split(/\s*(?:;| puis | ensuite )\s*/i).filter((p) => p.trim().length > 5);
   if (splitParts.length >= 2) {
@@ -430,6 +582,10 @@ export function tryDeterministicParse(rawText: string): ParsedCommerceIntent | n
       return { intent: "batch_operations", operations: subOps, confidence: 0.9, source: "deterministic" };
     }
   }
+
+  // ---- 2b. Entrée de stock / inventaire / casse en UN message ----
+  const stockOps = tryParseStockMessage(text, flat);
+  if (stockOps) return stockOps;
 
   // ---- 3. Questions de consultation naturelle ----
   const stockAskMatch = flat.match(
@@ -540,6 +696,25 @@ export function tryDeterministicParse(rawText: string): ParsedCommerceIntent | n
       };
     }
   }
+  const transferShortMatch = flat.match(
+    new RegExp(
+      `transfere[rz]?\\s+(${NUMBER_WORD_REGEX})\\s+(?:(${UNIT_WORDS_RE})\\s+(?:de\\s+|d')?)?(.+?)\\s+(?:vers|a)\\s+(?:ma boutique\\s+|boutique\\s+)?(.+)$`,
+    ),
+  );
+  if (transferShortMatch) {
+    const qty = parseFrenchNumber(transferShortMatch[1]);
+    if (qty !== null && qty > 0) {
+      return {
+        intent: "transfer_stock",
+        quantity: qty,
+        unit: transferShortMatch[2] ? normalizeUnitName(transferShortMatch[2]) : "pièce",
+        productName: transferShortMatch[3].trim(),
+        toStoreName: transferShortMatch[4].trim(),
+        confidence: 0.93,
+        source: "deterministic",
+      };
+    }
+  }
 
   // ---- 5. Retrait personnel / caisse ----
   if (
@@ -561,10 +736,20 @@ export function tryDeterministicParse(rawText: string): ParsedCommerceIntent | n
   // ---- 6. Règlement d'une dette client / entrée d'argent ----
   const debtPayMatch = flat.match(
     new RegExp(
-      `(?:le client\\s+)?([a-z0-9-]{2,30})\\s+(?:vient de me donner|m'a donne|ma donne|a paye|a regle|a rembourse)\\s+(${NUMBER_WORD_REGEX})`,
+      `(?:le client\\s+)?([a-z0-9-]{2,30})\\s+(?:vient de me donner|m'a donne|ma donne|m'a paye|ma paye|m'a envoye|ma envoye|m'a rembourse|ma rembourse|m'a regle|ma regle|a paye|a regle|a rembourse|a envoye)\\s+(${NUMBER_WORD_REGEX})`,
     ),
   );
-  if (debtPayMatch && (flat.includes("dette") || flat.includes("credit") || flat.includes("sur sa") || flat.includes("reste"))) {
+  const looksLikeSaleOrExpense =
+    flat.includes("vendu") ||
+    flat.includes("vente") ||
+    flat.includes("achete") ||
+    flat.includes("depense") ||
+    flat.includes("fournisseur");
+  if (
+    debtPayMatch &&
+    !looksLikeSaleOrExpense &&
+    !["j", "je", "on", "nous", "il", "elle", "ca"].includes(debtPayMatch[1])
+  ) {
     const amount = parseFrenchNumber(debtPayMatch[2]) ?? undefined;
     return {
       intent: "debt_payment",
@@ -625,7 +810,52 @@ export function tryDeterministicParse(rawText: string): ParsedCommerceIntent | n
     };
   }
 
+  // ---- 6b. Règlement fournisseur ----
+  if (flat.includes("fournisseur")) {
+    const supMatch = flat.match(
+      new RegExp(
+        `(?:j'ai\\s+|jai\\s+)?(?:paye|regle|verse|rembourse|envoye)\\s+(${NUMBER_WORD_REGEX})\\s*(?:fcfa|xaf|francs?|cfa|f)?\\s+(?:a|au|aux|chez)\\s+(?:mon\\s+|le\\s+|notre\\s+)?(?:fournisseur\\s+)?([a-z0-9][a-z0-9\\s-]{1,40}?)(?:\\s+(?:en|par|via|avec)\\s+.+)?$`,
+      ),
+    );
+    const supMatch2 = flat.match(
+      new RegExp(
+        `(?:paye|regle|reglement|paiement)\\s+(?:du\\s+|de\\s+|le\\s+)?(?:fournisseur\\s+)([a-z0-9][a-z0-9\\s-]{1,40}?)\\s*:?\\s+(${NUMBER_WORD_REGEX})`,
+      ),
+    );
+    const supName = supMatch?.[2] ?? supMatch2?.[1];
+    const supAmount = parseFrenchNumber(supMatch?.[1] ?? supMatch2?.[2] ?? "");
+    if (supName && supAmount && supAmount > 0 && !flat.includes("achete")) {
+      return {
+        intent: "supplier_payment",
+        supplierName: supName.replace(/^fournisseur\s+/, "").trim(),
+        amount: supAmount,
+        paymentMethod: (detectPaymentMethod(flat) as "cash" | "mobile_money" | "bank" | undefined) ?? "cash",
+        confidence: 0.93,
+        source: "deterministic",
+      };
+    }
+  }
+
   // ---- 7. Dépense professionnelle ----
+  const EXPENSE_WORDS =
+    "transport|loyer|electricite|courant|eau|internet|forfait|salaire|taxi|moto|carburant|essence|gasoil|repas|nourriture|reparation|emballage|licence|patente|taxe|impot|publicite|telephone|credit telephonique";
+  const terseExpense =
+    flat.match(new RegExp(`^(${NUMBER_WORD_REGEX})\\s*(?:fcfa|xaf|francs?|cfa|f)?\\s+(?:de\\s+|pour\\s+|en\\s+)?(?:${EXPENSE_WORDS})\\b`)) ??
+    flat.match(new RegExp(`^(?:${EXPENSE_WORDS})\\s*:?\\s+(${NUMBER_WORD_REGEX})\\s*(?:fcfa|xaf|francs?|cfa|f)?$`));
+  if (terseExpense) {
+    const amount = parseFrenchNumber(terseExpense[1]) ?? undefined;
+    if (amount && amount > 0) {
+      return {
+        intent: "create_expense",
+        amount,
+        categoryName: inferExpenseCategoryName(text),
+        description: text,
+        paymentMethod: detectPaymentMethod(flat) as "cash" | "mobile_money" | "bank" | undefined,
+        confidence: 0.92,
+        source: "deterministic",
+      };
+    }
+  }
   if (
     flat.includes("depense") ||
     flat.includes("j'ai paye") ||
@@ -652,6 +882,7 @@ export function tryDeterministicParse(rawText: string): ParsedCommerceIntent | n
   // ---- 8. Achat / approvisionnement ----
   if (
     flat.includes("achete") ||
+    /^achat\b/.test(flat) ||
     flat.includes("viens d'acheter") ||
     flat.includes("viens d acheter") ||
     flat.includes("approvisionnement") ||
@@ -659,7 +890,9 @@ export function tryDeterministicParse(rawText: string): ParsedCommerceIntent | n
     flat.includes("commande fournisseur")
   ) {
     let supplierName: string | undefined;
-    const supMatch = flat.match(/chez\s+(.+?)(?:$|,|\s+avec)/);
+    const supMatch = flat.match(
+      new RegExp(`chez\\s+(.+?)(?:$|,|\\s+avec|\\s+(?:a|au prix de|pour)\\s+${NUMBER_WORD_REGEX}|\\s+(?:en|par)\\s+(?:espece|cash|momo|mobile|credit|banque))`),
+    );
     if (supMatch) supplierName = supMatch[1].trim();
 
     let transportFee: number | undefined;
@@ -667,8 +900,9 @@ export function tryDeterministicParse(rawText: string): ParsedCommerceIntent | n
     if (trfMatch) transportFee = parseFrenchNumber(trfMatch[1]) ?? undefined;
 
     const cleanClause = text
-      .replace(/\bchez\s+.+$/i, "")
+      .replace(new RegExp(`\\bchez\\s+.+?(?=\\s+(?:a|au prix de|pour)\\s+${NUMBER_WORD_REGEX}|$|,|\\s+avec)`, "i"), "")
       .replace(/avec\s+.*transport.*$/i, "")
+      .replace(/\s+(?:en|par|via)\s+(?:esp[eè]ces?|cash|mobile\s+money|momo|orange\s+money|mtn\s+money|[aà]\s+cr[eé]dit|cr[eé]dit|banque|om)\b.*$/i, "")
       .trim();
     const item = parseSingleItemClause(cleanClause);
     if (item) {
@@ -697,6 +931,7 @@ export function tryDeterministicParse(rawText: string): ParsedCommerceIntent | n
     flat.includes("viens de vendre") ||
     flat.includes("vient de vendre") ||
     flat.startsWith("vente de") ||
+    /^vente\s+\d/.test(flat) ||
     flat.startsWith("je vends ") ||
     flat.includes("client a pris")
   ) {
@@ -727,16 +962,21 @@ export function tryDeterministicParse(rawText: string): ParsedCommerceIntent | n
     }
 
     let customerName: string | undefined;
-    const custMatch = flat.match(/(?:au client|pour le client|client)\s+([a-z0-9-]{2,25})(?:\s|$|,)/);
-    if (custMatch && !["a", "m", "ma", "me", "qui"].includes(custMatch[1])) {
+    const custMatch = flat.match(/(?:au client|pour le client|client|a credit a|a credit pour)\s+([a-z0-9-]{2,25})(?:\s|$|,)/);
+    if (custMatch && !["a", "m", "ma", "me", "qui", "cash", "momo", "credit", "espece", "especes"].includes(custMatch[1])) {
       customerName = custMatch[1].trim();
     }
 
-    const itemClauses = mainPart
+    const cleanedSale = mainPart
       .replace(
-        /^(?:je viens de vendre|viens de vendre|vient de vendre|on vient de vendre|on a vendu|nous avons vendu|je vends|j'ai vendu|jai vendu|vente de|le client a pris)\s+/i,
+        /^(?:je viens de vendre|viens de vendre|vient de vendre|on vient de vendre|on a vendu|nous avons vendu|je vends|j'ai vendu|jai vendu|vente de|vente|le client a pris)\s+/i,
         "",
       )
+      .replace(/\s+(?:au client|pour le client)\s+[a-z0-9À-ÿ-]+.*$/i, "")
+      .replace(/\s+(?:en|par|via)?\s*(?:esp[eè]ces?|cash|mobile\s+money|momo|orange\s+money|mtn\s+money|[aà]\s+cr[eé]dit|banque|\bom\b)(?:\s+(?:a|pour)\s+[a-z0-9À-ÿ-]+)?\s*$/i, "")
+      .trim();
+
+    const itemClauses = cleanedSale
       .split(/\s+et\s+/i)
       .map((c) => c.trim())
       .filter(Boolean);
@@ -782,6 +1022,8 @@ const aiIntentSchema = z.object({
     "supplier_payment",
     "record_customer_debt",
     "transfer_stock",
+    "add_stock",
+    "adjust_stock",
     "query_stock",
     "query_low_stock",
     "query_cash",
@@ -799,6 +1041,7 @@ const aiIntentSchema = z.object({
     "answer_pending",
     "unknown",
   ]),
+  stockMode: z.enum(["set", "remove", "add"]).optional(),
   confidence: z.number().min(0).max(1).default(0.7),
   uncertain_number: z.boolean().optional(),
   clarification_prompt: z.string().optional(),
@@ -915,7 +1158,7 @@ export async function interpretCommerceMessage(params: {
     productSummary ? `Produits connus (nom, unité, prix vente) : ${productSummary}` : "",
     params.customers?.length ? `Clients connus : ${params.customers.slice(0, 20).join(", ")}` : "",
     params.suppliers?.length ? `Fournisseurs connus : ${params.suppliers.slice(0, 15).join(", ")}` : "",
-    `Intents autorisés : show_commerce_menu, switch_store, manage_subscription, create_sale, create_purchase, create_expense, owner_withdrawal, cash_in, debt_payment, supplier_payment, record_customer_debt, transfer_stock, query_stock, query_low_stock, query_cash, query_report, query_expenses, query_debtors, query_top_products, query_profitable_products, query_employee_perf, query_insights, query_forecast, export_pdf, export_excel, cancel_last_sale${params.pendingContext ? ", answer_pending" : ""}, unknown.`,
+    `Intents autorisés : show_commerce_menu, switch_store, manage_subscription, create_sale, create_purchase, create_expense, owner_withdrawal, cash_in, debt_payment, supplier_payment, record_customer_debt, transfer_stock, add_stock (entrée de stock: items[]), adjust_stock (inventaire/casse: items[0] + stockMode set|remove|add), query_stock, query_low_stock, query_cash, query_report, query_expenses, query_debtors, query_top_products, query_profitable_products, query_employee_perf, query_insights, query_forecast, export_pdf, export_excel, cancel_last_sale${params.pendingContext ? ", answer_pending" : ""}, unknown.`,
   ]
     .filter(Boolean)
     .join("\n");
@@ -997,6 +1240,31 @@ export async function interpretCommerceMessage(params: {
           paymentMethod: parsed.payments?.[0]?.method,
           paidAmount: parsed.payments?.[0]?.amount,
         };
+      case "add_stock":
+        return {
+          intent: "add_stock",
+          confidence: parsed.confidence,
+          source: "ai",
+          items: (parsed.items ?? []).map((i) => ({
+            productName: i.productName,
+            quantity: i.quantity,
+            unit: i.unit || "pièce",
+            unitCost: i.unitCost,
+          })),
+        };
+      case "adjust_stock": {
+        const first = parsed.items?.[0];
+        return {
+          intent: "adjust_stock",
+          confidence: parsed.confidence,
+          source: "ai",
+          productName: first?.productName ?? parsed.productName ?? "",
+          quantity: first?.quantity ?? parsed.amount ?? 0,
+          unit: first?.unit,
+          mode: parsed.stockMode ?? "set",
+          reason: parsed.description,
+        };
+      }
       case "create_expense":
         return {
           intent: "create_expense",

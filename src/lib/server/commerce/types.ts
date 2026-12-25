@@ -308,7 +308,14 @@ export interface CommerceSessionContext {
     }>;
   };
   lastConfirmedSaleId?: string;
-  guidedEntry?: "sale" | "purchase" | "expense";
+  /** Dernier mouvement de stock saisi en un message (permet « ↩️ Annuler » en un clic). */
+  lastStockMove?: {
+    productId: string;
+    productName: string;
+    deltaBase: number;
+    unit: string;
+  };
+  guidedEntry?: "sale" | "purchase" | "expense" | "stock_in";
 }
 
 export const ZERO_DECIMAL_CURRENCIES = new Set(["XAF", "XOF", "GNF", "RWF", "JPY", "KRW"]);
